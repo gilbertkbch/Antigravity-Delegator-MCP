@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from agy_opencode_mcp.util.git import LEGACY_WORKTREES_DIR_NAME, WORKTREES_DIR_NAME
 from agy_opencode_mcp.util.locks import (
     CrossProcessFileLock,
     FileLeaseRegistry,
@@ -275,8 +276,8 @@ def test_leases_are_scoped_per_working_tree_and_managed_lanes_are_exclusive(tmp_
     assert not same_tree.acquired and same_tree.auto_upgrade
 
     # Managed worktree lanes are single-writer exclusive even for disjoint files.
-    lane_one = str(tmp_path / ".git" / "agy-opencode-worktrees" / "lane-one")
-    lane_two = str(tmp_path / ".git" / "agy-opencode-worktrees" / "lane-two")
+    lane_one = str(tmp_path / ".git" / WORKTREES_DIR_NAME / "lane-one")
+    lane_two = str(tmp_path / ".git" / WORKTREES_DIR_NAME / "lane-two")
     assert registry.acquire(owner_id="lane-a1", mcp_pid=pid, paths=["app.py"], worktree_path=lane_one).acquired
     disjoint = registry.acquire(owner_id="lane-a2", mcp_pid=pid, paths=["other.py"], worktree_path=lane_one)
     assert not disjoint.acquired and not disjoint.auto_upgrade
@@ -285,3 +286,20 @@ def test_leases_are_scoped_per_working_tree_and_managed_lanes_are_exclusive(tmp_
     assert registry.acquire(owner_id="lane-b1", mcp_pid=pid, paths=["app.py"], worktree_path=lane_two).acquired
     assert registry.has_active_builds(worktree_path=lane_one)
     assert not registry.has_active_builds()
+
+
+def test_legacy_worktree_lane_path_is_treated_as_managed(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    registry = FileLeaseRegistry(tmp_path)
+    pid = os.getpid()
+    legacy_lane = str(tmp_path / ".git" / LEGACY_WORKTREES_DIR_NAME / "lane-legacy")
+
+    assert registry.acquire(
+        owner_id="lease-legacy-a", mcp_pid=pid, paths=["app.py"], worktree_path=legacy_lane
+    ).acquired
+    disjoint = registry.acquire(
+        owner_id="lease-legacy-b", mcp_pid=pid, paths=["other.py"], worktree_path=legacy_lane
+    )
+    assert not disjoint.acquired and not disjoint.auto_upgrade
+    assert disjoint.conflicting_paths == ("other.py",)
+    assert disjoint.conflicting_owners == ("lease-legacy-a",)

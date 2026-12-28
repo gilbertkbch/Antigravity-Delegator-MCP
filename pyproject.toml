@@ -25,6 +25,14 @@ dev = [
 agy-opencode-mcp = "agy_opencode_mcp.server:main"
 agy-opencode = "agy_opencode_mcp.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/gilbertkbch/Antigravity-Delegator-MCP"
+Repository = "https://github.com/gilbertkbch/Antigravity-Delegator-MCP"
+Issues = "https://github.com/gilbertkbch/Antigravity-Delegator-MCP/issues"
+
+[tool.agy_opencode_mcp]
+supported_opencode_version = "2.6.7"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

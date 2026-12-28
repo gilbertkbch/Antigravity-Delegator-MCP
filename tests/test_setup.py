@@ -68,6 +68,30 @@ def test_mcp_config_conflict_requires_force_and_retains_backup(tmp_path: Path) -
     assert json.loads(backups[0].read_text(encoding="utf-8")) == original
 
 
+def test_mcp_config_force_migrates_legacy_server_registration(tmp_path: Path) -> None:
+    config_path = tmp_path / "mcp_config.json"
+    original = {
+        "theme": "dark",
+        "mcpServers": {
+            "another-server": {"command": "other", "args": []},
+            setup.LEGACY_SERVER_NAMES[0]: {"command": "old-executable", "args": []},
+        },
+    }
+    config_path.write_text(json.dumps(original), encoding="utf-8")
+    executable = tmp_path / ".venv" / "bin" / "agy-opencode-mcp"
+
+    setup.install_mcp_config(config_path, executable, force=True)
+    configured = json.loads(config_path.read_text(encoding="utf-8"))
+
+    assert configured["theme"] == "dark"
+    assert configured["mcpServers"]["another-server"] == original["mcpServers"]["another-server"]
+    assert setup.LEGACY_SERVER_NAMES[0] not in configured["mcpServers"]
+    assert configured["mcpServers"][setup.SERVER_NAME]["command"] == str(executable.resolve())
+    backups = list(tmp_path.glob("mcp_config.json.backup-*"))
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == original
+
+
 def test_invalid_mcp_config_is_not_modified(tmp_path: Path) -> None:
     config_path = tmp_path / "mcp_config.json"
     config_path.write_text("not json", encoding="utf-8")
@@ -138,7 +162,7 @@ def test_plugin_install_is_idempotent_and_backs_up_replacement(tmp_path: Path) -
 
 
 def test_skill_install_is_idempotent_and_backs_up_replacement(tmp_path: Path) -> None:
-    destination = tmp_path / "skills" / setup.PLUGIN_NAME
+    destination = tmp_path / "skills" / setup.SKILL_NAME
     setup.install_skill(setup.SKILL_SOURCE, destination)
     installed_skill = destination / "SKILL.md"
     original = installed_skill.read_bytes()
@@ -147,7 +171,7 @@ def test_skill_install_is_idempotent_and_backs_up_replacement(tmp_path: Path) ->
 
     result = setup.install_skill(setup.SKILL_SOURCE, destination)
     assert "already current" in result
-    assert not list(destination.parent.glob(f"{setup.PLUGIN_NAME}.backup-*"))
+    assert not list(destination.parent.glob(f"{setup.SKILL_NAME}.backup-*"))
 
     installed_skill.write_text("locally changed", encoding="utf-8")
     with pytest.raises(setup.SetupError, match="--force"):
@@ -155,7 +179,7 @@ def test_skill_install_is_idempotent_and_backs_up_replacement(tmp_path: Path) ->
 
     setup.install_skill(setup.SKILL_SOURCE, destination, force=True)
     assert installed_skill.read_bytes() == original
-    backups = list(destination.parent.glob(f"{setup.PLUGIN_NAME}.backup-*"))
+    backups = list(destination.parent.glob(f"{setup.SKILL_NAME}.backup-*"))
     assert len(backups) == 1
     assert (backups[0] / "SKILL.md").read_text(encoding="utf-8") == "locally changed"
 
@@ -318,7 +342,7 @@ def test_plugin_install_retries_transient_permission_error(
     assert "Installed companion plugin" in result
     assert attempts == 3
     assert (destination / "plugin.json").is_file()
-    assert not list(destination.parent.glob(".opencode-delegation-*"))
+    assert not list(destination.parent.glob(f".{setup.PLUGIN_NAME}-*"))
 
 
 def test_plugin_install_falls_back_to_copy_on_persistent_staging_rename_error(
@@ -340,7 +364,7 @@ def test_plugin_install_falls_back_to_copy_on_persistent_staging_rename_error(
     assert (destination / "plugin.json").is_file()
     assert (destination / "rules" / "AGENTS.md").is_file()
     assert (destination / "skills" / "opencode-delegator-off" / "SKILL.md").is_file()
-    assert not list(destination.parent.glob(".opencode-delegation-*"))
+    assert not list(destination.parent.glob(f".{setup.PLUGIN_NAME}-*"))
 
 
 def test_plugin_install_reports_backup_lock_cleanly(
@@ -388,4 +412,387 @@ def test_timeout_seconds_cli_default_custom_and_no_timeout(tmp_path: Path) -> No
 
     with pytest.raises(setup.SetupError, match="timeout-seconds"):
         setup.install_mcp_config(config_path, executable, timeout_seconds=0, force=True)
+
+
+# ---------------------------------------------------------------------------
+# OpenCode supported-version reading and ensure_opencode branches
+# ---------------------------------------------------------------------------
+
+
+def _fake_runner(
+    *,
+    version_stdout: str = "opencode v2.6.7\n",
+    version_returncode: int = 0,
+    other_returncode: int = 0,
+    other_stderr: str = "",
+):
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def runner(cmd, **kwargs):
+        calls.append((list(cmd), dict(kwargs)))
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, version_returncode, stdout=version_stdout, stderr=""
+            )
+        return subprocess.CompletedProcess(
+            cmd, other_returncode, stdout="", stderr=other_stderr
+        )
+
+    return runner, calls
+
+
+def test_get_supported_opencode_version_reads_pyproject_and_normalizes(tmp_path: Path) -> None:
+    assert setup.get_supported_opencode_version() == "2.6.7"
+
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[tool.agy_opencode_mcp]\nsupported_opencode_version = "v2.7.1"\n',
+        encoding="utf-8",
+    )
+    assert setup.get_supported_opencode_version(pyproject) == "2.7.1"
+
+    pyproject.write_text(
+        '[tool.agy_opencode_mcp]\nsupported_opencode_version = "V3.0.0"\n',
+        encoding="utf-8",
+    )
+    assert setup.get_supported_opencode_version(pyproject) == "3.0.0"
+
+    missing = tmp_path / "missing.toml"
+    assert setup.get_supported_opencode_version(missing) == setup.DEFAULT_SUPPORTED_OPENCODE_VERSION
+
+    pyproject.write_text("not valid toml = [", encoding="utf-8")
+    assert setup.get_supported_opencode_version(pyproject) == setup.DEFAULT_SUPPORTED_OPENCODE_VERSION
+
+    pyproject.write_text("[tool.agy_opencode_mcp]\n", encoding="utf-8")
+    assert setup.get_supported_opencode_version(pyproject) == setup.DEFAULT_SUPPORTED_OPENCODE_VERSION
+
+
+def test_ensure_opencode_skip_does_nothing() -> None:
+    prompts: list[str] = []
+    runner, calls = _fake_runner()
+    result = setup.ensure_opencode(
+        skip=True,
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert "skip" in result.lower()
+    assert prompts == []
+    assert calls == []
+
+
+def test_ensure_opencode_missing_binary_warns_with_pinned_install_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    prompts: list[str] = []
+    runner, calls = _fake_runner()
+    result = setup.ensure_opencode(
+        install_prerequisites=False,
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert "npm install -g @opencode/cli@2.6.7" in result
+    assert prompts == []
+    assert calls == []
+
+
+def test_ensure_opencode_missing_binary_install_requires_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    prompts: list[str] = []
+    runner, calls = _fake_runner()
+    declined = setup.ensure_opencode(
+        install_prerequisites=True,
+        prompt_fn=lambda message: prompts.append(message) or False,
+        run_fn=runner,
+    )
+    assert prompts and "npm install -g @opencode/cli@2.6.7" in prompts[0]
+    assert calls == []
+    assert "npm install -g @opencode/cli@2.6.7" in declined
+
+    prompts.clear()
+    runner, calls = _fake_runner()
+    approved = setup.ensure_opencode(
+        install_prerequisites=True,
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert prompts
+    assert [cmd for cmd, _ in calls] == [["npm", "install", "-g", "@opencode/cli@2.6.7"]]
+    assert all(kwargs["shell"] is False for _, kwargs in calls)
+    assert "Installed OpenCode CLI v2.6.7" in approved
+
+
+def test_ensure_opencode_missing_binary_yes_and_dry_run_and_custom_npm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    prompts: list[str] = []
+    runner, calls = _fake_runner()
+    installed = setup.ensure_opencode(
+        install_prerequisites=True,
+        yes=True,
+        supported_version="v2.8.0",
+        npm_bin="custom-npm",
+        prompt_fn=lambda message: prompts.append(message) or False,
+        run_fn=runner,
+    )
+    assert prompts == []
+    assert [cmd for cmd, _ in calls] == [
+        ["custom-npm", "install", "-g", "@opencode/cli@2.8.0"]
+    ]
+    assert "v2.8.0" in installed
+
+    prompts.clear()
+    runner, calls = _fake_runner()
+    preview = setup.ensure_opencode(
+        install_prerequisites=True,
+        dry_run=True,
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert prompts == []
+    assert calls == []
+    assert "Would install" in preview
+    assert "npm install -g @opencode/cli@2.6.7" in preview
+
+
+def test_ensure_opencode_missing_binary_install_failure_warns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    runner, calls = _fake_runner(other_returncode=1, other_stderr="npm boom")
+    result = setup.ensure_opencode(
+        install_prerequisites=True,
+        yes=True,
+        run_fn=runner,
+    )
+    assert calls
+    assert "failed" in result.lower()
+    assert "npm install -g @opencode/cli@2.6.7" in result
+
+
+@pytest.mark.parametrize("installed", ["2.6.7", "v2.6.7", "2.7.0", "3.0.0"])
+def test_ensure_opencode_equal_or_newer_does_nothing(
+    installed: str,
+) -> None:
+    prompts: list[str] = []
+    runner, calls = _fake_runner(version_stdout=f"opencode v{installed.lstrip('v')}\n")
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin="opencode",
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert prompts == []
+    assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
+    assert all(kwargs["shell"] is False for _, kwargs in calls)
+    assert "no action" in result.lower()
+
+
+def test_ensure_opencode_older_declined_warns_with_manual_upgrade() -> None:
+    prompts: list[str] = []
+    runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin="opencode",
+        prompt_fn=lambda message: prompts.append(message) or False,
+        run_fn=runner,
+    )
+    assert prompts
+    assert "unsupported" in prompts[0].lower()
+    assert "v2.6.7" in prompts[0]
+    assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
+    assert "opencode upgrade 2.6.7" in result
+    assert "unsupported" in result.lower()
+
+
+def test_ensure_opencode_older_approved_and_yes_run_upgrade() -> None:
+    prompts: list[str] = []
+    runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin="opencode",
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert prompts
+    assert [cmd for cmd, _ in calls] == [
+        ["opencode", "--version"],
+        ["opencode", "upgrade", "2.6.7"],
+    ]
+    assert all(kwargs["shell"] is False for _, kwargs in calls)
+    assert "Upgraded OpenCode" in result
+
+    prompts.clear()
+    runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        yes=True,
+        opencode_bin="opencode",
+        prompt_fn=lambda message: prompts.append(message) or False,
+        run_fn=runner,
+    )
+    assert prompts == []
+    assert calls[-1][0] == ["opencode", "upgrade", "2.6.7"]
+    assert "Upgraded OpenCode" in result
+
+
+def test_ensure_opencode_older_dry_run_and_noninteractive_skip_upgrade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts: list[str] = []
+    runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
+    preview = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin="opencode",
+        dry_run=True,
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert prompts == []
+    assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
+    assert "Would upgrade" in preview
+    assert "opencode upgrade 2.6.7" in preview
+    assert "v2.6.7" in preview
+
+    class _NonInteractiveStdin:
+        def isatty(self) -> bool:
+            return False
+
+    monkeypatch.setattr(setup.sys, "stdin", _NonInteractiveStdin())
+    runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin="opencode",
+        run_fn=runner,
+    )
+    assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
+    assert "opencode upgrade 2.6.7" in result
+
+
+def test_ensure_opencode_uses_dynamic_supported_version_and_prerelease_order() -> None:
+    prompts: list[str] = []
+    runner, calls = _fake_runner(version_stdout="opencode v2.6.7-beta.1\n")
+    result = setup.ensure_opencode(
+        supported_version="v2.8.0",
+        opencode_bin="opencode",
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert prompts and "v2.8.0" in prompts[0]
+    assert calls[-1][0] == ["opencode", "upgrade", "2.8.0"]
+    assert "v2.8.0" in result
+
+
+@pytest.mark.parametrize(
+    ("stdout", "returncode"),
+    [
+        ("garbage output\n", 0),
+        ("", 0),
+        ("opencode v2.6.0\n", 1),
+    ],
+)
+def test_ensure_opencode_detection_error_warns_reinstall_without_upgrade(
+    stdout: str, returncode: int
+) -> None:
+    prompts: list[str] = []
+    runner, calls = _fake_runner(
+        version_stdout=stdout, version_returncode=returncode
+    )
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin="opencode",
+        prompt_fn=lambda message: prompts.append(message) or True,
+        run_fn=runner,
+    )
+    assert prompts == []
+    assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
+    assert "error detecting" in result.lower()
+    assert "reinstall" in result.lower()
+    assert "v2.6.7" in result
+
+
+def test_ensure_opencode_detection_exception_and_upgrade_failure_warn() -> None:
+    calls: list[list[str]] = []
+
+    def raising_runner(cmd, **kwargs):
+        calls.append(list(cmd))
+        raise OSError("cannot execute")
+
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin="opencode",
+        run_fn=raising_runner,
+    )
+    assert calls == [["opencode", "--version"]]
+    assert "error detecting" in result.lower()
+    assert "reinstall" in result.lower()
+    assert "v2.6.7" in result
+
+    runner, calls = _fake_runner(
+        version_stdout="opencode v2.5.0\n",
+        other_returncode=1,
+        other_stderr="upgrade failed",
+    )
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        yes=True,
+        opencode_bin="opencode",
+        run_fn=runner,
+    )
+    assert calls[-1][0] == ["opencode", "upgrade", "2.6.7"]
+    assert "failed" in result.lower()
+    assert "opencode upgrade 2.6.7" in result
+
+
+def test_main_wires_skip_opencode_and_yes_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parser = setup.build_parser()
+    defaults = parser.parse_args([])
+    assert defaults.skip_opencode is False
+    assert defaults.yes is False
+    flags = parser.parse_args(["--skip-opencode", "--yes"])
+    assert flags.skip_opencode is True
+    assert flags.yes is True
+
+    monkeypatch.setattr(setup, "ensure_git", lambda **kwargs: None)
+    monkeypatch.setattr(
+        setup,
+        "prepare_venv",
+        lambda **kwargs: tmp_path / ".venv" / "bin" / "agy-opencode-mcp",
+    )
+    monkeypatch.setattr(setup, "install_mcp_config", lambda *a, **kw: "mcp")
+    monkeypatch.setattr(setup, "install_plugin", lambda *a, **kw: "plugin")
+    monkeypatch.setattr(setup, "install_skill", lambda *a, **kw: "skill")
+    captured: dict[str, object] = {}
+
+    def fake_ensure_opencode(**kwargs):
+        captured.update(kwargs)
+        return "opencode"
+
+    monkeypatch.setattr(setup, "ensure_opencode", fake_ensure_opencode)
+    result = setup.main(
+        [
+            "--dry-run",
+            "--yes",
+            "--skip-opencode",
+            "--install-prerequisites",
+            "--config-path",
+            str(tmp_path / "config.json"),
+            "--plugin-dir",
+            str(tmp_path / "plugin"),
+            "--skill-dir",
+            str(tmp_path / "skill"),
+        ]
+    )
+    assert result == 0
+    assert captured == {
+        "install_prerequisites": True,
+        "yes": True,
+        "dry_run": True,
+        "skip": True,
+    }
 

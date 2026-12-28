@@ -18,7 +18,10 @@ from typing import Any
 
 DEFAULT_PID_FILENAME = ".opencode-serve.pid"
 DEFAULT_STATE_FILENAME = ".opencode-delegator-state.json"
-DEFAULT_RUNTIME_DIRNAME = "agy-opencode"
+DEFAULT_RUNTIME_DIRNAME = "antigravity-delegation-mcp"
+# Previous-version runtime directory names; preserved so upgrades can still reap
+# stale owner manifests/daemons left behind by older MCP installations.
+LEGACY_RUNTIME_DIRNAMES = ("agy-opencode",)
 
 
 def default_state_file() -> Path:
@@ -29,6 +32,14 @@ def default_state_file() -> Path:
 def default_runtime_dir() -> Path:
     """Return the default owner-scoped runtime registry directory."""
     return Path.home() / ".gemini" / "run" / DEFAULT_RUNTIME_DIRNAME
+
+
+def legacy_runtime_dirs() -> list[Path]:
+    """Return previous-version runtime directories under `~/.gemini/run` (for cleanup)."""
+    return [
+        Path.home() / ".gemini" / "run" / dirname
+        for dirname in LEGACY_RUNTIME_DIRNAMES
+    ]
 
 
 def _coerce_bool(value: Any) -> bool | None:

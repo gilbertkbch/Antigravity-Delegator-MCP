@@ -236,6 +236,7 @@ class ServerControlResult(BaseModel):
     aborted: bool | None = None
     message: str = ""
     delegator_enabled: bool = True
+    updates_available: dict[str, Any] | None = None
 
 
 WorkerState = Literal[

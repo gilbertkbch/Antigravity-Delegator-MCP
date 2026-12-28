@@ -8,6 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
+from .patcher.interfaces import (
+    DEFAULT_MCP_GITHUB_REPO,
+    DEFAULT_OPENCODE_REGISTRY_URL,
+    get_supported_opencode_version,
+)
+from .patcher.service import default_update_cache_file
 from .state import default_runtime_dir, default_state_file
 
 
@@ -78,6 +84,14 @@ class ServerConfig:
     verify_allow_shell: bool = False
     verify_allowed_commands: tuple[str, ...] = ()
     auto_approve: bool = False
+    mcp_github_repo: str = DEFAULT_MCP_GITHUB_REPO
+    opencode_registry_url: str = DEFAULT_OPENCODE_REGISTRY_URL
+    supported_opencode_version: str = field(
+        default_factory=get_supported_opencode_version
+    )
+    auto_check_updates: bool = True
+    update_check_interval_s: int = 86400
+    update_cache_file: Path = field(default_factory=default_update_cache_file)
 
     @classmethod
     def from_env(cls, default_directory: Path | None = None) -> "ServerConfig":
@@ -99,6 +113,12 @@ class ServerConfig:
         max_daemons = max(1, _env_number("DELEGATION_MAX_DAEMONS", 8, int))
         daemon_idle_ttl_s = _env_number("DELEGATION_DAEMON_IDLE_TTL_S", 1800, int)
         max_concurrent_workers = max(1, _env_number("DELEGATION_MAX_CONCURRENT_WORKERS", 8, int))
+        update_cache_raw = _env_value("DELEGATION_UPDATE_CACHE_FILE")
+        update_cache_file = (
+            Path(update_cache_raw).expanduser()
+            if update_cache_raw is not None
+            else default_update_cache_file()
+        )
         return cls(
             opencode_bin=_env_value("OPENCODE_BIN"),
             opencode_port=_env_number("OPENCODE_PORT", 0, int),
@@ -125,6 +145,17 @@ class ServerConfig:
             verify_allow_shell=_env_bool("DELEGATION_VERIFY_ALLOW_SHELL", False),
             verify_allowed_commands=_env_csv_tuple("DELEGATION_VERIFY_ALLOWED_COMMANDS"),
             auto_approve=_env_bool("DELEGATION_AUTO_APPROVE", False),
+            mcp_github_repo=_env_value("DELEGATION_MCP_GITHUB_REPO") or DEFAULT_MCP_GITHUB_REPO,
+            opencode_registry_url=(
+                _env_value("DELEGATION_OPENCODE_REGISTRY_URL") or DEFAULT_OPENCODE_REGISTRY_URL
+            ),
+            supported_opencode_version=(
+                _env_value("DELEGATION_SUPPORTED_OPENCODE_VERSION")
+                or get_supported_opencode_version(root)
+            ),
+            auto_check_updates=_env_bool("DELEGATION_AUTO_CHECK_UPDATES", True),
+            update_check_interval_s=_env_number("DELEGATION_UPDATE_CHECK_INTERVAL_S", 86400, int),
+            update_cache_file=update_cache_file,
         )
 
     @property

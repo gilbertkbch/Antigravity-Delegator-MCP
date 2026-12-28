@@ -81,7 +81,7 @@ def test_cli_enable_disable_status_roundtrip(
     assert rc == 0
     assert capsys.readouterr().out.strip() == cli.ENABLE_MESSAGE
     assert read_delegator_enabled(isolated_env["state_file"]) is True
-    assert commands == [["agy", "plugin", "enable", "opencode-delegation"]]
+    assert commands == [["agy", "plugin", "enable", cli.PLUGIN_NAME]]
 
     rc = cli.main(["status", "--json"])
     assert rc == 0
@@ -99,7 +99,7 @@ def test_cli_enable_disable_status_roundtrip(
     assert disable_payload["enabled"] is False
     assert read_delegator_enabled(isolated_env["state_file"]) is False
     assert not isolated_env["pid_file"].exists()
-    assert commands[-1] == ["agy", "plugin", "disable", "opencode-delegation"]
+    assert commands[-1] == ["agy", "plugin", "disable", cli.PLUGIN_NAME]
 
     rc = cli.main(["disable"])
     assert rc == 0
@@ -165,7 +165,7 @@ def test_cli_status_reports_runtime_dir_and_disable_reaps_dead_owner_manifests(
         cli,
         "_run_agy_plugin",
         lambda action, **kwargs: {
-            "command": ["agy", "plugin", action, "opencode-delegation"],
+            "command": ["agy", "plugin", action, cli.PLUGIN_NAME],
             "executed": False,
             "ok": True,
             "returncode": 0,
@@ -179,6 +179,46 @@ def test_cli_status_reports_runtime_dir_and_disable_reaps_dead_owner_manifests(
     assert terminated == [5003]
     remaining = cli.status()["manifests"]
     assert [item["mcp_pid"] for item in remaining] == [111]
+
+
+def test_cli_disable_reaps_dead_owner_daemons_in_legacy_runtime_dirs(
+    isolated_env: dict[str, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_home = tmp_path / "userhome"
+    legacy_runtime_dir = fake_home / ".gemini" / "run" / "agy-opencode"
+    write_owner_manifest(
+        legacy_runtime_dir,
+        OwnerManifest(
+            mcp_pid=333,
+            started_at="legacy-dead",
+            daemons=(OwnerDaemonEntry(canonical_root="/legacy", opencode_pid=6001, port=4444),),
+        ),
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr("agy_opencode_mcp.state.is_pid_alive", lambda pid: False)
+    monkeypatch.setattr("agy_opencode_mcp.state.is_opencode_pid_alive", lambda pid: pid == 6001)
+    terminated: list[int] = []
+    monkeypatch.setattr("agy_opencode_mcp.state.terminate_pid", terminated.append)
+    monkeypatch.setattr(
+        cli,
+        "_run_agy_plugin",
+        lambda action, **kwargs: {
+            "command": ["agy", "plugin", action, cli.PLUGIN_NAME],
+            "executed": False,
+            "ok": True,
+            "returncode": 0,
+            "detail": "",
+        },
+    )
+
+    result = cli.disable()
+
+    assert result["enabled"] is False
+    assert 6001 in result["reaped_pids"]
+    assert terminated == [6001]
+    assert not (legacy_runtime_dir / "mcp-333.json").exists()
 
 
 def test_cli_status_text_reports_runtime_dir_and_owner_manifests(
@@ -251,13 +291,17 @@ def test_server_main_runs_stdio_for_empty_and_serve(
 
 def test_skills_and_rules_relocated_and_updated() -> None:
     old_skill = ROOT / "plugins" / "opencode-delegation" / "skills" / "opencode-delegation" / "SKILL.md"
-    skill = ROOT / "skills" / "opencode-delegation" / "SKILL.md"
-    off_skill = ROOT / "plugins" / "opencode-delegation" / "skills" / "opencode-delegator-off" / "SKILL.md"
-    rules = ROOT / "plugins" / "opencode-delegation" / "rules" / "AGENTS.md"
+    skill = ROOT / "skills" / "antigravity-delegation-mcp" / "SKILL.md"
+    off_skill = (
+        ROOT / "plugins" / "antigravity-delegation-mcp" / "skills" / "opencode-delegator-off" / "SKILL.md"
+    )
+    rules = ROOT / "plugins" / "antigravity-delegation-mcp" / "rules" / "AGENTS.md"
+    worker = ROOT / "plugins" / "antigravity-delegation-mcp" / "agents" / "opencode-worker.md"
 
     assert not old_skill.exists()
     assert skill.is_file()
     skill_text = skill.read_text(encoding="utf-8")
+    assert "name: opencode-delegation" in skill_text
     assert "opencode_server_control" in skill_text
     assert 'action="enable"' in skill_text
     assert "Opencode delegate has been successfully turned on." in skill_text
@@ -266,10 +310,15 @@ def test_skills_and_rules_relocated_and_updated() -> None:
     off_text = off_skill.read_text(encoding="utf-8")
     assert "name: opencode-delegator-off" in off_text
     assert 'action="disable"' in off_text
-    assert "agy plugin disable opencode-delegation" in off_text
+    assert "agy plugin disable antigravity-delegation-mcp" in off_text
     assert "Opencode delegate has been successfully turned off." in off_text
 
     rules_text = rules.read_text(encoding="utf-8")
     assert "Git Repository Guardrail" in rules_text
     assert "delegate_build" in rules_text and "delegate_discover" in rules_text
     assert "enabled" in rules_text and "available" in rules_text
+    assert "antigravity-delegation-mcp-worktrees" in rules_text
+
+    worker_text = worker.read_text(encoding="utf-8")
+    assert "antigravity-delegation-mcp" in worker_text
+    assert "antigravity-delegation-mcp-worktrees" in worker_text

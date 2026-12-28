@@ -17,7 +17,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-WORKTREES_DIR_NAME = "agy-opencode-worktrees"
+WORKTREES_DIR_NAME = "antigravity-delegation-mcp-worktrees"
+# Previous-version worktree directory name; recognized alongside the new name so
+# existing managed lanes remain listable/removable after an upgrade.
+LEGACY_WORKTREES_DIR_NAME = "agy-opencode-worktrees"
 WORKTREE_BRANCH_PREFIX = "agy-oc/"
 LEASES_FILENAME = "agy-opencode-leases.json"
 LEASES_LOCK_FILENAME = "agy-opencode-leases.lock"
@@ -507,8 +510,25 @@ def worktree_branch_name(lane_id: str) -> str:
 
 
 def worktrees_dir_sync(repo_root: Path) -> Path:
-    """Return `<git-common-dir>/agy-opencode-worktrees` for `repo_root`."""
+    """Return `<git-common-dir>/antigravity-delegation-mcp-worktrees` for `repo_root`."""
     return resolve_git_common_dir_sync(repo_root) / WORKTREES_DIR_NAME
+
+
+def _managed_worktree_roots(common_dir: Path) -> tuple[Path, ...]:
+    """Return current and legacy managed-worktree root directories under `common_dir`."""
+    return (
+        Path(common_dir) / WORKTREES_DIR_NAME,
+        Path(common_dir) / LEGACY_WORKTREES_DIR_NAME,
+    )
+
+
+def _managed_worktree_path(common_dir: Path, lane_id: str) -> Path:
+    """Return the existing lane path under either worktree root, preferring the current root."""
+    current = Path(common_dir) / WORKTREES_DIR_NAME / lane_id
+    legacy = Path(common_dir) / LEGACY_WORKTREES_DIR_NAME / lane_id
+    if not current.exists() and legacy.exists():
+        return legacy
+    return current
 
 
 def _worktree_lock_path(repo_root: Path) -> Path:
@@ -578,7 +598,7 @@ def resolve_head_commit_sync(repo_root: Path) -> str:
 
 
 def create_worktree_sync(repo_root: Path, lane_id: str, *, base_ref: str = "HEAD") -> WorktreeEntry:
-    """Create (or reuse) the managed worktree `<common-dir>/agy-opencode-worktrees/<lane>`.
+    """Create (or reuse) the managed worktree `<common-dir>/antigravity-delegation-mcp-worktrees/<lane>`.
 
     Creates branch `agy-oc/<lane>` from `base_ref`. Idempotent when the worktree is already
     registered for that lane/branch.
@@ -625,9 +645,10 @@ async def create_worktree(repo_root: Path, lane_id: str, *, base_ref: str = "HEA
 
 
 def list_worktrees_sync(repo_root: Path) -> list[WorktreeEntry]:
-    """List managed worktrees under `<git-common-dir>/agy-opencode-worktrees`."""
+    """List managed worktrees under the current or legacy managed-worktree root."""
     common = resolve_git_common_dir_sync(repo_root)
-    wt_root = (common / WORKTREES_DIR_NAME).resolve()
+    # Include the previous-version root so pre-existing lanes remain visible after upgrade.
+    wt_roots = {root.resolve() for root in _managed_worktree_roots(common)}
     res = _run_git(repo_root, ["worktree", "list", "--porcelain"], check=False)
     if res.returncode != 0:
         raise GitError(f"git worktree list failed: {_stderr_text(res)}")
@@ -640,7 +661,7 @@ def list_worktrees_sync(repo_root: Path) -> list[WorktreeEntry]:
             path = Path(raw_path).resolve()
         except OSError:
             continue
-        if path.parent != wt_root:
+        if path.parent not in wt_roots:
             continue
         branch_ref = item.get("branch", "")
         if not branch_ref.startswith("refs/heads/"):
@@ -736,7 +757,7 @@ def merge_worktree_sync(
         raise GitError(f"Unknown merge strategy: {strategy!r}")
     common = resolve_git_common_dir_sync(repo_root)
     canonical = resolve_canonical_repo_root_sync(repo_root)
-    wt_path = common / WORKTREES_DIR_NAME / lane
+    wt_path = _managed_worktree_path(common, lane)
     branch = worktree_branch_name(lane)
 
     with CrossProcessFileLock(common / LEASES_LOCK_FILENAME):
@@ -827,7 +848,7 @@ def remove_worktree_sync(repo_root: Path, lane_id: str, *, force: bool = False) 
     lane = validate_lane_id(lane_id)
     common = resolve_git_common_dir_sync(repo_root)
     canonical = resolve_canonical_repo_root_sync(repo_root)
-    wt_path = common / WORKTREES_DIR_NAME / lane
+    wt_path = _managed_worktree_path(common, lane)
     branch = worktree_branch_name(lane)
 
     with CrossProcessFileLock(common / LEASES_LOCK_FILENAME):

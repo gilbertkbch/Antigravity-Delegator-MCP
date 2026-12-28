@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import sys
+import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -35,6 +36,23 @@ from .contract.models import (
 from .contract.validate import IsolationMode, ValidationError
 from .daemon.http_client import OpenCodeClient, OpenCodeHTTPError
 from .daemon.manager import DaemonPool, DaemonStartupError
+from .patcher.interactions import (
+    AutoApproveInteractor,
+    McpElicitationInteractor,
+    TkApprovalWindow,
+)
+from .patcher.interfaces import (
+    ALL_COMPONENTS,
+    ApprovalDecision,
+    ComponentId,
+    UpdatePlan,
+)
+from .patcher.service import (
+    create_default_patcher,
+    is_cache_stale,
+    load_cached_update_plan,
+    save_cached_update_plan,
+)
 from .state import (
     cleanup_dead_owner_daemons,
     read_delegator_enabled,
@@ -62,6 +80,8 @@ DELEGATION_TOOL_NAMES: tuple[str, ...] = (
 STATE_WATCH_INTERVAL_S = 0.1
 DRAIN_TIMEOUT_S = 30.0
 IDLE_EVICT_MAX_INTERVAL_S = 30.0
+STARTUP_UPDATE_CHECK_TIMEOUT_S = 4.0
+STARTUP_UPDATE_CHECK_HTTP_TIMEOUT_S = 2.0
 _ORIGINAL_STDIO_SERVER = stdio_server
 
 ToolSpec = tuple[Callable[..., Any], dict[str, Any]]
@@ -139,6 +159,7 @@ class DelegationMCPServer(MCPServer):
         self._active_sessions = _SessionRegistry()
         self._state_watcher_task: asyncio.Task[None] | None = None
         self._idle_evict_task: asyncio.Task[None] | None = None
+        self._update_check_task: asyncio.Task[None] | None = None
 
     def set_lifespan(self, lifespan: Callable[[MCPServer], Any]) -> None:
         """Install the lifespan after construction so wiring avoids forward references."""
@@ -184,6 +205,160 @@ def _progress_callback(ctx: Context | None) -> ProgressCallback | None:
         await ctx.report_progress(step, message=msg)
 
     return report
+
+
+def _ctx_supports_elicitation(ctx: Any | None) -> bool:
+    """Best-effort detection of whether an MCP context can present elicitation forms."""
+    if ctx is None:
+        return False
+    if isinstance(ctx, Context):
+        # A real MCP Context is only usable inside an active request, and the
+        # client must advertise form elicitation support.
+        try:
+            session = ctx.request_context.session
+        except Exception:
+            return False
+        capabilities = getattr(session, "client_capabilities", None)
+        if capabilities is not None and getattr(capabilities, "elicitation", None) is None:
+            return False
+        return (
+            callable(getattr(ctx, "elicit_form", None))
+            or callable(getattr(ctx, "elicit", None))
+            or callable(getattr(session, "elicit_form", None))
+            or callable(getattr(session, "elicit", None))
+        )
+    owners: list[Any] = [ctx]
+    try:
+        session = getattr(ctx, "session", None)
+    except Exception:
+        session = None
+    if session is not None:
+        owners.append(session)
+    try:
+        request_context = getattr(ctx, "request_context", None)
+        request_session = getattr(request_context, "session", None) if request_context is not None else None
+    except Exception:
+        request_session = None
+    if request_session is not None:
+        owners.append(request_session)
+    for owner in owners:
+        for attr in ("elicit_form", "elicit"):
+            try:
+                candidate = getattr(owner, attr, None)
+            except Exception:
+                candidate = None
+            if callable(candidate):
+                return True
+    return False
+
+
+def _make_confirmed_auto_interactor() -> Any:
+    """Build an auto-approve interactor attributed to an explicit MCP confirmation."""
+    try:
+        return AutoApproveInteractor(source="mcp_confirmed")
+    except TypeError:
+        pass
+
+    class _ConfirmedAutoApproveInteractor(AutoApproveInteractor):  # type: ignore[misc, valid-type]
+        source = "mcp_confirmed"
+
+        def request_approval(self, plan: UpdatePlan) -> ApprovalDecision:
+            decision = super().request_approval(plan)
+            return ApprovalDecision(
+                approved=decision.approved,
+                selected_components=decision.selected_components,
+                reason=decision.reason or "confirmed via MCP",
+                source="mcp_confirmed",
+            )
+
+    return _ConfirmedAutoApproveInteractor()
+
+
+def _build_patcher(
+    config: ServerConfig,
+    *,
+    drain_callback: Callable[[], Any] | None = None,
+    timeout: float = 10.0,
+) -> Any:
+    kwargs: dict[str, Any] = {
+        "repo": config.mcp_github_repo,
+        "opencode_bin": config.opencode_bin,
+        "supported_opencode_version": config.supported_opencode_version,
+        "timeout": timeout,
+    }
+    if drain_callback is not None:
+        kwargs["drain_callback"] = drain_callback
+        kwargs["runtime_dirs"] = (config.runtime_dir,)
+    return create_default_patcher(**kwargs)
+
+
+async def _cached_updates_payload(cache_file: Path) -> dict[str, Any] | None:
+    """Load the local cache without blocking the event loop; return data only if updates exist."""
+    try:
+        plan = await asyncio.to_thread(load_cached_update_plan, cache_file)
+    except Exception:
+        return None
+    if plan is None:
+        return None
+    if isinstance(plan, dict):
+        return plan if bool(plan.get("has_updates")) else None
+    if not getattr(plan, "has_updates", False):
+        return None
+    try:
+        return plan.to_dict()
+    except Exception:
+        return None
+
+
+async def _startup_update_check(config: ServerConfig) -> None:
+    """Run a short, non-blocking, window-free update check and persist its cache."""
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[None] = loop.create_future()
+    cancelled = threading.Event()
+
+    def _deliver(exc: Exception | None) -> None:
+        if future.done():
+            return
+        if exc is not None:
+            future.set_exception(exc)
+        else:
+            future.set_result(None)
+
+    def _run() -> None:
+        try:
+            if cancelled.is_set():
+                return
+            patcher = _build_patcher(config, timeout=STARTUP_UPDATE_CHECK_HTTP_TIMEOUT_S)
+            plan = patcher.check_for_updates()
+            if cancelled.is_set():
+                return
+            save_cached_update_plan(plan, config.update_cache_file)
+        except Exception as exc:
+            if cancelled.is_set():
+                return
+            try:
+                loop.call_soon_threadsafe(_deliver, exc)
+            except RuntimeError:
+                pass
+        else:
+            try:
+                loop.call_soon_threadsafe(_deliver, None)
+            except RuntimeError:
+                pass
+
+    # Use a daemon thread so a slow network probe never delays server/test shutdown.
+    worker = threading.Thread(
+        target=_run, name="agy-opencode-update-check", daemon=True
+    )
+    worker.start()
+    try:
+        await asyncio.wait_for(future, timeout=STARTUP_UPDATE_CHECK_TIMEOUT_S)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+    except Exception:
+        cancelled.set()
+        logger.debug("Startup update check failed", exc_info=True)
 
 
 def _tool_result(payload: dict[str, Any], *, is_error: bool) -> CallToolResult:
@@ -384,6 +559,12 @@ class _ToolToggleController:
                         and result.delegator_enabled != self._mcp.delegator_enabled
                     ):
                         await self._apply_enabled_locked(result.delegator_enabled, session=session)
+            config = getattr(service, "config", None)
+            cache_file = getattr(config, "update_cache_file", None)
+            if cache_file is not None:
+                updates_payload = await _cached_updates_payload(cache_file)
+                if updates_payload is not None:
+                    result = result.model_copy(update={"updates_available": updates_payload})
             return result
 
         return await service.server_control(
@@ -419,9 +600,11 @@ def _server_control_spec(fn: Callable[..., Any]) -> ToolSpec:
             "title": "Control OpenCode Daemon",
             "description": (
                 "Inspect daemon health/status ('status'), force a restart of the OpenCode daemon ('restart_daemon'), "
-                "abort a turn ('abort'), or turn delegation tools on/off ('enable'/'disable'). For disable, `scope='session'` "
-                "(default) affects only this MCP process, while `scope='global'` persists the toggle for all "
-                "sibling MCP processes."
+                "abort a turn ('abort'), turn delegation tools on/off ('enable'/'disable'), check for AGY MCP/OpenCode "
+                "updates ('check_updates'), or apply updates ('patch'). For disable, `scope='session'` (default) affects "
+                "only this MCP process, while `scope='global'` persists the toggle for all sibling MCP processes. "
+                "For patch, prefer `ui='auto'`; when elicitation is unavailable it returns `{needs_approval: true, plan}` "
+                "so you can ask the user before re-calling with `confirm=true`, or use `ui='window'` for a desktop prompt."
             ),
             "annotations": ToolAnnotations(
                 read_only_hint=False,
@@ -640,15 +823,123 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
         except (DaemonStartupError, OpenCodeHTTPError) as exc:
             return _tool_result({"error": str(exc)}, is_error=True)
 
+    def _make_drain_callback() -> Callable[[], Any]:
+        main_loop = asyncio.get_running_loop()
+
+        async def _drain() -> None:
+            try:
+                await daemon.wait_until_idle(timeout_s=DRAIN_TIMEOUT_S)
+            except Exception:
+                logger.debug("Draining pooled daemons before update failed", exc_info=True)
+            try:
+                await daemon.stop_all()
+            except Exception:
+                logger.debug("Stopping pooled daemons before update failed", exc_info=True)
+
+        def _drain_callback() -> Any:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                try:
+                    future = asyncio.run_coroutine_threadsafe(_drain(), main_loop)
+                    future.result(timeout=DRAIN_TIMEOUT_S + 5.0)
+                except Exception:
+                    logger.debug("Update daemon drain callback failed", exc_info=True)
+                return None
+            return _drain()
+
+        return _drain_callback
+
+    async def _check_updates_plan(selected: tuple[ComponentId, ...]) -> UpdatePlan:
+        def _run() -> UpdatePlan:
+            patcher = _build_patcher(cfg)
+            plan = patcher.check_for_updates(selected)
+            try:
+                save_cached_update_plan(plan, cfg.update_cache_file)
+            except Exception:
+                logger.debug("Saving update cache failed", exc_info=True)
+            return plan
+
+        return await asyncio.to_thread(_run)
+
+    async def _handle_update_control(
+        action: Literal["check_updates", "patch"],
+        *,
+        ui: Literal["auto", "window", "elicitation"],
+        components: list[Literal["mcp", "opencode"]] | None,
+        dry_run: bool,
+        confirm: bool,
+        ctx: Context | None,
+    ) -> CallToolResult:
+        selected: tuple[ComponentId, ...] = (
+            tuple(components) if components is not None else ALL_COMPONENTS
+        )
+        try:
+            if action == "check_updates":
+                plan = await _check_updates_plan(selected)
+                return _tool_result(plan.to_dict(), is_error=False)
+            if confirm:
+                interactor: Any = _make_confirmed_auto_interactor()
+            elif ui == "window":
+                interactor = TkApprovalWindow()
+            elif ui == "elicitation":
+                interactor = McpElicitationInteractor(ctx)
+            elif _ctx_supports_elicitation(ctx):
+                interactor = McpElicitationInteractor(ctx)
+            else:
+                plan = await _check_updates_plan(selected)
+                return _tool_result(
+                    {"needs_approval": True, "plan": plan.to_dict()},
+                    is_error=False,
+                )
+            drain_callback = _make_drain_callback()
+            patcher = _build_patcher(cfg, drain_callback=drain_callback)
+            result = await patcher.arun(
+                interactor,
+                components=selected,
+                dry_run=dry_run,
+            )
+            try:
+                save_cached_update_plan(result.plan, cfg.update_cache_file)
+            except Exception:
+                logger.debug("Saving update cache failed", exc_info=True)
+            payload = result.to_dict()
+            is_error = result.overall_status in {"failed", "partial_failure"}
+            return _tool_result(payload, is_error=is_error)
+        except Exception as exc:
+            logger.debug("Patcher control action failed", exc_info=True)
+            return _tool_result({"error": str(exc)}, is_error=True)
+
     async def opencode_server_control(
-        action: Literal["status", "restart_daemon", "abort", "enable", "disable"] = "status",
+        action: Literal[
+            "status",
+            "restart_daemon",
+            "abort",
+            "enable",
+            "disable",
+            "check_updates",
+            "patch",
+        ] = "status",
         session_id: str | None = None,
         directory: str | None = None,
         scope: Literal["session", "global"] = "session",
+        ui: Literal["auto", "window", "elicitation"] = "auto",
+        components: list[Literal["mcp", "opencode"]] | None = None,
+        dry_run: bool = False,
+        confirm: bool = False,
         ctx: Context | None = None,
     ) -> CallToolResult:
         try:
             session = capture_session(ctx)
+            if action in {"check_updates", "patch"}:
+                return await _handle_update_control(
+                    action,
+                    ui=ui,
+                    components=components,
+                    dry_run=dry_run,
+                    confirm=confirm,
+                    ctx=ctx,
+                )
             res: ServerControlResult = await controller.handle_control(
                 service,
                 action,
@@ -747,10 +1038,27 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
             )
             evict_task = asyncio.create_task(_periodic_idle_eviction(daemon, evict_interval))
         mcp._idle_evict_task = evict_task
+        update_check_task: asyncio.Task[None] | None = None
+        if cfg.auto_check_updates:
+            try:
+                cache_stale = is_cache_stale(
+                    cfg.update_cache_file, max_age_s=cfg.update_check_interval_s
+                )
+            except Exception:
+                cache_stale = False
+            if cache_stale:
+                update_check_task = asyncio.create_task(
+                    _startup_update_check(cfg), name="agy-opencode-update-check"
+                )
+        mcp._update_check_task = update_check_task
         try:
             yield app_state
         finally:
-            background_tasks = [task for task in (watcher_task, evict_task) if task is not None]
+            background_tasks = [
+                task
+                for task in (watcher_task, evict_task, update_check_task)
+                if task is not None
+            ]
             for task in background_tasks:
                 task.cancel()
             for task in background_tasks:
@@ -764,6 +1072,8 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
                 mcp._state_watcher_task = None
             if mcp._idle_evict_task is evict_task:
                 mcp._idle_evict_task = None
+            if mcp._update_check_task is update_check_task:
+                mcp._update_check_task = None
             try:
                 await workers.shutdown(reason="server shutdown")
             except Exception:
@@ -971,7 +1281,7 @@ def _delegation_tool_specs_from_callables(
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the MCP server over stdio, or dispatch CLI control subcommands."""
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] in {"status", "enable", "disable"}:
+    if args and args[0] in {"status", "enable", "disable", "update"}:
         from . import cli
 
         rc = cli.main(args)
@@ -982,7 +1292,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args = args[1:]
     if args:
         print(
-            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable]",
+            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable|update]",
             file=sys.stderr,
         )
         raise SystemExit(2)

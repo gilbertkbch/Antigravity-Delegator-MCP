@@ -13,6 +13,7 @@ from typing import Any
 
 from ..state import _atomic_write_text, is_pid_alive
 from .git import (
+    LEGACY_WORKTREES_DIR_NAME,
     LEASES_FILENAME,
     LEASES_LOCK_FILENAME,
     WORKTREES_DIR_NAME,
@@ -231,15 +232,21 @@ def _display_worktree_path(value: str | None) -> str | None:
 
 
 def _is_managed_lane_path(worktree_path: str | None, common_dir: Path) -> bool:
-    """Return True when `worktree_path` is a managed lane under `<common>/agy-opencode-worktrees/`."""
+    """Return True when `worktree_path` is a managed lane under the current or legacy worktree root."""
     if not worktree_path:
         return False
     try:
         resolved = Path(str(worktree_path)).resolve()
-        managed_root = (Path(common_dir) / WORKTREES_DIR_NAME).resolve()
+        # Recognize both the current and previous-version managed worktree roots so
+        # pre-existing legacy lanes keep single-writer exclusivity after upgrade.
+        managed_roots = [
+            (Path(common_dir) / dirname).resolve()
+            for dirname in (WORKTREES_DIR_NAME, LEGACY_WORKTREES_DIR_NAME)
+        ]
     except OSError:
         return False
-    return os.path.normcase(str(resolved.parent)) == os.path.normcase(str(managed_root))
+    parent = os.path.normcase(str(resolved.parent))
+    return any(parent == os.path.normcase(str(root)) for root in managed_roots)
 
 
 def _pid_alive_safe(pid: Any) -> bool:

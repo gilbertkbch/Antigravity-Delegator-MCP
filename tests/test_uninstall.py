@@ -100,6 +100,44 @@ def test_uninstall_reverts_setup_installed_timeout_seconds(
     }
 
 
+def test_uninstall_mcp_config_removes_legacy_servers_and_preserves_unrelated(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "mcp_config.json"
+    original = {
+        "theme": "dark",
+        "mcpServers": {
+            "unrelated-server": {"command": "keep-me"},
+            uninstall.SERVER_NAME: {"command": "new-mcp"},
+            uninstall.LEGACY_SERVER_NAMES[0]: {"command": "old-mcp"},
+        },
+    }
+    _write_config(config_path, original)
+
+    result = uninstall.uninstall_mcp_config(config_path)
+    configured = json.loads(config_path.read_text(encoding="utf-8"))
+
+    assert "Removed MCP registration" in result
+    assert configured["theme"] == "dark"
+    assert configured["mcpServers"] == {"unrelated-server": {"command": "keep-me"}}
+    backups = list(tmp_path.glob("mcp_config.json.backup-*"))
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == original
+
+
+def test_uninstall_mcp_config_removes_legacy_only_registration(tmp_path: Path) -> None:
+    config_path = tmp_path / "mcp_config.json"
+    _write_config(
+        config_path,
+        {"mcpServers": {uninstall.LEGACY_SERVER_NAMES[0]: {"command": "old-mcp"}}},
+    )
+
+    result = uninstall.uninstall_mcp_config(config_path)
+
+    assert "Removed MCP registration" in result
+    assert json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"] == {}
+
+
 def test_uninstall_mcp_config_is_idempotent_after_removal(tmp_path: Path) -> None:
     config_path = tmp_path / "mcp_config.json"
     _write_config(config_path, {"mcpServers": {uninstall.SERVER_NAME: {"command": "x"}}})
@@ -477,6 +515,7 @@ def test_main_dry_run_uses_no_filesystem_writes(
     skill_dir = tmp_path / "home" / "skills" / uninstall.PLUGIN_NAME
     state_file = tmp_path / "home" / "agy-opencode-state.json"
     mcp_cache_dir = tmp_path / "home" / "antigravity" / "mcp" / uninstall.SERVER_NAME
+    runtime_dir = tmp_path / "home" / "run" / uninstall.RUNTIME_DIRNAME
 
     result = uninstall.main(
         [
@@ -492,6 +531,8 @@ def test_main_dry_run_uses_no_filesystem_writes(
             str(state_file),
             "--mcp-cache-dir",
             str(mcp_cache_dir),
+            "--runtime-dir",
+            str(runtime_dir),
         ]
     )
 
@@ -527,11 +568,16 @@ def test_main_defaults_to_gemini_config_dir(
         recorded["mcp_cache_dir"] = cache_dir
         return "dry-run"
 
+    def fake_uninstall_runtime_dir(destination: Path, *, dry_run: bool = False) -> str:
+        recorded["runtime_dir"] = destination
+        return "dry-run"
+
     monkeypatch.setattr(uninstall, "uninstall_mcp_config", fake_uninstall_mcp_config)
     monkeypatch.setattr(uninstall, "uninstall_plugin", fake_uninstall_plugin)
     monkeypatch.setattr(uninstall, "uninstall_skill", fake_uninstall_skill)
     monkeypatch.setattr(uninstall, "uninstall_state_file", fake_uninstall_state_file)
     monkeypatch.setattr(uninstall, "uninstall_mcp_cache", fake_uninstall_mcp_cache)
+    monkeypatch.setattr(uninstall, "uninstall_runtime_dir", fake_uninstall_runtime_dir)
 
     result = uninstall.main(["--dry-run"])
 
@@ -541,7 +587,7 @@ def test_main_defaults_to_gemini_config_dir(
         fake_home / ".gemini" / "config" / "plugins" / uninstall.PLUGIN_NAME
     )
     assert recorded["skill_dir"] == (
-        fake_home / ".gemini" / "config" / "skills" / uninstall.PLUGIN_NAME
+        fake_home / ".gemini" / "config" / "skills" / uninstall.SKILL_NAME
     )
     assert recorded["state_file"] == (
         fake_home / ".gemini" / "config" / "agy-opencode-state.json"
@@ -549,6 +595,81 @@ def test_main_defaults_to_gemini_config_dir(
     assert recorded["mcp_cache_dir"] == (
         fake_home / ".gemini" / "antigravity" / "mcp" / uninstall.SERVER_NAME
     )
+    assert recorded["runtime_dir"] == (
+        fake_home / ".gemini" / "run" / uninstall.RUNTIME_DIRNAME
+    )
+
+
+def test_main_removes_legacy_previous_version_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "userhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    config_path = fake_home / ".gemini" / "config" / "mcp_config.json"
+    _write_config(
+        config_path,
+        {
+            "mcpServers": {
+                "unrelated-server": {"command": "keep-me"},
+                uninstall.SERVER_NAME: {"command": "new-mcp"},
+                uninstall.LEGACY_SERVER_NAMES[0]: {"command": "old-mcp"},
+            }
+        },
+    )
+    legacy_dirs = [
+        fake_home / ".gemini" / "config" / "plugins" / uninstall.LEGACY_PLUGIN_NAMES[0],
+        fake_home / ".gemini" / "config" / "skills" / uninstall.LEGACY_SKILL_NAMES[0],
+        fake_home / ".gemini" / "antigravity" / "mcp" / uninstall.LEGACY_SERVER_NAMES[0],
+        fake_home / ".gemini" / "run" / uninstall.LEGACY_RUNTIME_DIRNAMES[0],
+    ]
+    for directory in legacy_dirs:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "marker.txt").write_text("legacy", encoding="utf-8")
+
+    result = uninstall.main([])
+
+    assert result == 0
+    remaining = json.loads(config_path.read_text(encoding="utf-8"))
+    assert remaining["mcpServers"] == {"unrelated-server": {"command": "keep-me"}}
+    for directory in legacy_dirs:
+        assert not directory.exists(), f"Expected legacy directory to be removed: {directory}"
+
+
+def test_main_skips_legacy_dirs_when_explicit_override_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "userhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    legacy_plugin = fake_home / ".gemini" / "config" / "plugins" / uninstall.LEGACY_PLUGIN_NAMES[0]
+    legacy_skill = fake_home / ".gemini" / "config" / "skills" / uninstall.LEGACY_SKILL_NAMES[0]
+    legacy_cache = (
+        fake_home / ".gemini" / "antigravity" / "mcp" / uninstall.LEGACY_SERVER_NAMES[0]
+    )
+    legacy_runtime = fake_home / ".gemini" / "run" / uninstall.LEGACY_RUNTIME_DIRNAMES[0]
+    for directory in (legacy_plugin, legacy_skill, legacy_cache, legacy_runtime):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "marker.txt").write_text("legacy", encoding="utf-8")
+
+    result = uninstall.main(
+        [
+            "--config-path",
+            str(tmp_path / "config" / "mcp_config.json"),
+            "--plugin-dir",
+            str(tmp_path / "plugin"),
+            "--skill-dir",
+            str(tmp_path / "skill"),
+            "--state-file",
+            str(tmp_path / "state.json"),
+            "--mcp-cache-dir",
+            str(tmp_path / "mcp-cache"),
+            "--runtime-dir",
+            str(tmp_path / "runtime"),
+        ]
+    )
+
+    assert result == 0
+    for directory in (legacy_plugin, legacy_skill, legacy_cache, legacy_runtime):
+        assert directory.exists(), f"Explicit overrides must not remove legacy directory: {directory}"
 
 
 def test_main_removes_venv_only_when_requested(
@@ -565,6 +686,7 @@ def test_main_removes_venv_only_when_requested(
     skill_dir = tmp_path / "skill"
     state_file = tmp_path / "state.json"
     mcp_cache_dir = tmp_path / "mcp_cache"
+    runtime_dir = tmp_path / "runtime"
 
     default_result = uninstall.main(
         [
@@ -578,6 +700,8 @@ def test_main_removes_venv_only_when_requested(
             str(state_file),
             "--mcp-cache-dir",
             str(mcp_cache_dir),
+            "--runtime-dir",
+            str(runtime_dir),
         ]
     )
     assert default_result == 0
@@ -597,6 +721,8 @@ def test_main_removes_venv_only_when_requested(
             str(state_file),
             "--mcp-cache-dir",
             str(mcp_cache_dir),
+            "--runtime-dir",
+            str(runtime_dir),
         ]
     )
     assert remove_result == 0
@@ -624,6 +750,8 @@ def test_main_returns_error_for_invalid_config(
             str(tmp_path / "state.json"),
             "--mcp-cache-dir",
             str(tmp_path / "mcp_cache"),
+            "--runtime-dir",
+            str(tmp_path / "runtime"),
         ]
     )
 

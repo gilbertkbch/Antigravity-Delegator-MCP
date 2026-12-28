@@ -13,6 +13,8 @@
   <br />
   <img src="https://img.shields.io/badge/PROTOCOL-MCP%20STDIO-0066CC?style=for-the-badge" alt="Protocol: https://py.sdk.modelcontextprotocol.io/" />
   <img src="https://img.shields.io/badge/PYTHON-3.11%2B-FFC107?style=for-the-badge" alt="Python 3.11+" />
+  <br />
+  <a href="https://github.com/gilbertkbch/Antigravity-Delegator-MCP">https://github.com/gilbertkbch/Antigravity-Delegator-MCP</a>
 </p>
 
 </div>
@@ -123,14 +125,14 @@ flowchart TB
 
 ## Delegation Toggle & Slash Commands
 
-- **`/opencode-delegation`** — the standalone skill at [`skills/opencode-delegation/SKILL.md`](skills/opencode-delegation/SKILL.md). Its Step 0 auto-enable is conditional: it only calls `opencode_server_control(action="enable")` (plus `agy plugin enable opencode-delegation` if the companion plugin is disabled) when the `delegate_build` / `delegate_discover` tools are missing/disabled or when the user explicitly asks to turn delegation on. When toggled on, it replies with the exact wording: `Opencode delegate has been successfully turned on.` It does not re-enable when the delegation tools are already enabled and available.
-- **`/opencode-delegator-off`** — the companion plugin skill at [`plugins/opencode-delegation/skills/opencode-delegator-off/SKILL.md`](plugins/opencode-delegation/skills/opencode-delegator-off/SKILL.md). It calls `opencode_server_control(action="disable")`, disables the plugin with `agy plugin disable opencode-delegation` (or `agy-opencode disable`), and replies with `Opencode delegate has been successfully turned off.`
+- **`/opencode-delegation`** — the standalone skill at [`skills/antigravity-delegation-mcp/SKILL.md`](skills/antigravity-delegation-mcp/SKILL.md) (frontmatter keeps `name: opencode-delegation` so the `/opencode-delegation` command continues to work). Its Step 0 auto-enable is conditional: it only calls `opencode_server_control(action="enable")` (plus `agy plugin enable antigravity-delegation-mcp` if the companion plugin is disabled) when the `delegate_build` / `delegate_discover` tools are missing/disabled or when the user explicitly asks to turn delegation on. When toggled on, it replies with the exact wording: `Opencode delegate has been successfully turned on.` It does not re-enable when the delegation tools are already enabled and available.
+- **`/opencode-delegator-off`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md). It calls `opencode_server_control(action="disable")`, disables the plugin with `agy plugin disable antigravity-delegation-mcp` (or `agy-opencode disable`), and replies with `Opencode delegate has been successfully turned off.`
 
 Equivalent CLI controls are available through both `agy-opencode` and `agy-opencode-mcp`:
 
 ```powershell
 agy-opencode status [--json]    # show enabled state, state file, PID file, and PID liveness
-agy-opencode enable             # persist enabled=true and run `agy plugin enable opencode-delegation`
+agy-opencode enable             # persist enabled=true and run `agy plugin enable antigravity-delegation-mcp`
 agy-opencode disable            # persist enabled=false, clean up daemon PID, disable the plugin
 agy-opencode-mcp status|enable|disable
 ```
@@ -148,6 +150,8 @@ Because the server manages `opencode serve` as a child process, install and auth
 1. Install OpenCode CLI (e.g. `npm install -g @opencode/cli` or via your package manager).
 2. Verify installation: `opencode --version` (macOS/Linux) or `opencode.cmd --version` (Windows).
 3. Configure your provider API keys / auth if required.
+
+> **Latest supported OpenCode version:** this release supports and pins **v2.6.7**, read at runtime from `[tool.agy_opencode_mcp].supported_opencode_version` in [`pyproject.toml`](pyproject.toml). Install the pinned CLI directly with `npm install -g @opencode/cli@2.6.7`. The installer and standalone patcher both use this single supported version rather than querying the latest npm release.
 
 ### 2. Initiate Git Repo in Your Working Directory
 
@@ -167,15 +171,23 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 chmod +x setup.sh && ./setup.sh
 ```
 
-The installer verifies Git and Python 3.11+, creates `.venv`, installs the package, registers the MCP server in `~/.gemini/config/mcp_config.json`, installs the companion plugin to `~/.gemini/config/plugins/opencode-delegation/` (`plugin.json`, `rules/AGENTS.md`, the `opencode-delegator-off` skill, and the `agents/opencode-worker.md` subagent definition), and installs the standalone [`opencode-delegation` skill](skills/opencode-delegation/SKILL.md) to `~/.gemini/config/skills/opencode-delegation/`. Requires `--force` (with automatic backup) to overwrite conflicting entries, and `--dry-run` reports planned changes without writing files. Hidden path overrides (`--config-path`, `--plugin-dir`, `--skill-dir`) are available for isolated installs and tests.
+The installer verifies Git and Python 3.11+, creates `.venv`, installs the package, checks the OpenCode CLI against the supported **v2.6.7** pin, registers the MCP server in `~/.gemini/config/mcp_config.json`, installs the companion plugin to `~/.gemini/config/plugins/antigravity-delegation-mcp/` (`plugin.json`, `rules/AGENTS.md`, the `opencode-delegator-off` skill, and the `agents/opencode-worker.md` subagent definition), and installs the standalone [`antigravity-delegation-mcp` skill](skills/antigravity-delegation-mcp/SKILL.md) to `~/.gemini/config/skills/antigravity-delegation-mcp/`. Requires `--force` (with automatic backup) to overwrite conflicting entries, and `--dry-run` reports planned changes without writing files or prompting on stdin. Hidden path overrides (`--config-path`, `--plugin-dir`, `--skill-dir`) are available for isolated installs and tests.
+
+**Pinned OpenCode installer behavior:**
+- The installer reads `supported_opencode_version` (`v2.6.7`) from `pyproject.toml`.
+- If an installed OpenCode is older than the supported version, the installer asks for permission first, explaining that the detected version is unsupported and naming the target `v2.6.7`, before running `opencode upgrade 2.6.7`. Declining (or running non-interactively without `--yes`) skips the upgrade and prints a warning with the manual `opencode upgrade 2.6.7` command; setup still completes.
+- If the `opencode` binary is missing and `--install-prerequisites` is passed, the installer asks permission first (unless `--yes`) before running `npm install -g @opencode/cli@2.6.7`. Without `--install-prerequisites` it prints the pinned install command as a warning without failing setup. `--dry-run` only previews install/upgrade commands.
+- Equal or newer OpenCode versions are left untouched. If the installed version cannot be detected, the installer warns to reinstall OpenCode v2.6.7 and does not attempt an automatic upgrade.
 
 Options:
-- `--dry-run`: preview planned changes without writing files.
+- `--dry-run`: preview planned changes without writing files or waiting on stdin.
 - `--target-repo /path/to/repo`: append recommended `.gitignore` entries to a Git repo (repeatable).
-- `--install-prerequisites`: install missing Git/Python via `winget` (Windows) or Homebrew (macOS).
+- `--install-prerequisites`: install missing Git/Python via `winget` (Windows) or Homebrew (macOS), and allow permission-gated `npm install -g @opencode/cli@2.6.7` when OpenCode is missing.
 - `--recreate-venv`: replace an existing `.venv`.
 - `--timeout-seconds <seconds|-1>`: set Antigravity's MCP tool-call `timeoutSeconds` in `mcp_config.json` (default: `3600`; pass `-1` for no timeout).
 - `--force`: overwrite conflicting MCP config, companion plugin, or standalone skill files (creates a backup).
+- `--skip-opencode`: skip checking, installing, or upgrading the OpenCode CLI entirely.
+- `--yes`: approve OpenCode CLI installation/upgrade and other permission-gated prerequisite actions without prompting.
 
 Example: `./setup.sh --dev --target-repo /path/to/target-repo`
 
@@ -183,7 +195,7 @@ Example: `./setup.sh --dev --target-repo /path/to/target-repo`
 
 **Restart Antigravity after setup to load the MCP server, companion plugin, and standalone skill.**
 
-> **Upgrading from `v0.3.0`:** `git pull` alone updates the Python package (editable install picks up the new modules), but the installed companion plugin (`~/.gemini/config/plugins/opencode-delegation/`, now including `agents/opencode-worker.md`) and standalone skill live outside the repo and must be refreshed by rerunning the installer with `--force` (for example `./setup.sh --force`; repeat any previous `--timeout-seconds` / `--target-repo` flags). `--force` backs up the replaced plugin/skill directories automatically. Restart Antigravity afterwards.
+> **Upgrading from `v0.3.0`:** `git pull` alone updates the Python package (editable install picks up the new modules), but the installed companion plugin (`~/.gemini/config/plugins/antigravity-delegation-mcp/`, now including `agents/opencode-worker.md`) and standalone skill (`~/.gemini/config/skills/antigravity-delegation-mcp/`) live outside the repo and must be refreshed by rerunning the installer with `--force` (for example `./setup.sh --force`; repeat any previous `--timeout-seconds` / `--target-repo` flags). `--force` backs up the replaced plugin/skill directories automatically. Restart Antigravity afterwards.
 
 ---
 
@@ -201,7 +213,7 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 chmod +x uninstall.sh && ./uninstall.sh
 ```
 
-By default the uninstaller removes the MCP server registration from `~/.gemini/config/mcp_config.json` (reverting its `timeoutSeconds` setting as well), deletes the companion plugin at `~/.gemini/config/plugins/opencode-delegation/`, deletes the standalone skill at `~/.gemini/config/skills/opencode-delegation/`, deletes the persisted delegator state file at `~/.gemini/config/agy-opencode-state.json`, and deletes Antigravity's cached MCP schema directory at `~/.gemini/antigravity/mcp/agy-opencode-delegation/`. An existing MCP configuration is backed up before it is modified, and all other top-level keys and `mcpServers` entries are preserved. Owner manifests under `~/.gemini/run/agy-opencode/` are removed by the MCP server on clean shutdown; if the server exited uncleanly, run `agy-opencode disable` before uninstalling to reap stale manifests and their orphaned `opencode serve` daemons. Hidden overrides (`--config-path`, `--plugin-dir`, `--skill-dir`, `--state-file`, `--mcp-cache-dir`) are available for isolated uninstalls and tests.
+By default the uninstaller removes the MCP server registration from `~/.gemini/config/mcp_config.json` (reverting its `timeoutSeconds` setting as well), deletes the companion plugin at `~/.gemini/config/plugins/antigravity-delegation-mcp/`, deletes the standalone skill at `~/.gemini/config/skills/antigravity-delegation-mcp/`, deletes the persisted delegator state file at `~/.gemini/config/agy-opencode-state.json`, deletes Antigravity's cached MCP schema directory at `~/.gemini/antigravity/mcp/antigravity-delegation-mcp/`, and removes the runtime directory at `~/.gemini/run/antigravity-delegation-mcp/`. It also cleans up legacy previous-version installations: the `agy-opencode-delegation` MCP server registration (and its `~/.gemini/antigravity/mcp/agy-opencode-delegation/` cache), the `opencode-delegation` companion plugin and standalone skill folders (`~/.gemini/config/plugins/opencode-delegation/` and `~/.gemini/config/skills/opencode-delegation/`), and the `agy-opencode` runtime folder (`~/.gemini/run/agy-opencode/`). Legacy cleanup only targets default locations, and unrelated `mcpServers` entries, other top-level `mcp_config.json` keys, and unrelated plugin/skill/runtime folders are preserved. An existing MCP configuration is backed up before it is modified. Owner manifests under `~/.gemini/run/antigravity-delegation-mcp/` are removed by the MCP server on clean shutdown; if the server exited uncleanly, run `agy-opencode disable` before uninstalling to reap stale manifests and their orphaned `opencode serve` daemons. Hidden overrides (`--config-path`, `--plugin-dir`, `--skill-dir`, `--state-file`, `--mcp-cache-dir`, `--runtime-dir`) are available for isolated uninstalls and tests.
 
 Options:
 - `--dry-run`: preview removals without writing files (no backups, deletions, or directory creation).
@@ -215,6 +227,54 @@ Example: `./uninstall.sh --target-repo /path/to/target-repo --remove-venv`
 
 ---
 
+## Updating (Patcher)
+
+The patcher updates both patchable components: `mcp` (this repository / MCP package) and `opencode` (the OpenCode CLI). It can run from the repository launchers, the `agy-opencode` CLI, or MCP.
+
+### Launchers and CLI
+
+```powershell
+# Windows (PowerShell) — launcher for scripts/patch.py
+powershell -ExecutionPolicy Bypass -File .\patch.ps1 [--check] [--ui window|cli] [--component mcp|opencode] [--json]
+```
+
+```bash
+# macOS / Linux
+chmod +x patch.sh && ./patch.sh [--check] [--ui window|cli] [--component mcp|opencode] [--json]
+```
+
+```powershell
+agy-opencode update [options]
+```
+
+- `--ui window|cli`: approval surface (default `window`; `cli` prompts in the terminal).
+- `--check`: only check versions and report the update plan (writes the update cache; no mutations).
+- `--yes`: approve all available updates without prompting (`AutoApproveInteractor`).
+- `--dry-run`: preview update actions without mutating installed components.
+- `--component mcp|opencode`: limit checking/updating to one component (repeatable; default both).
+- `--json`: emit the machine-readable update plan/result JSON.
+- `--force-prompt`: show the approval UI even when all components are up to date.
+
+Examples: `agy-opencode update --check --json`, `agy-opencode update --ui cli --component mcp`, `agy-opencode update --dry-run --component opencode`, `agy-opencode update --yes`.
+
+- **`mcp` component:** checks the latest GitHub release for `gilbertkbch/Antigravity-Delegator-MCP` (override with `DELEGATION_MCP_GITHUB_REPO`). For a Git checkout it fetches tags and fast-forwards/checks out the release tag; a dirty working tree is refused without stashing or modifying user changes. Non-git installs fall back to the HTTPS release archive (GitHub hosts only, path-traversal-safe extraction). It then runs `scripts/setup.py --force` and reports `restart_required: true`.
+- **`opencode` component (supported-version-only):** no npm registry HTTP lookup is performed. The target is the supported version **v2.6.7** from `pyproject.toml` (override with `DELEGATION_SUPPORTED_OPENCODE_VERSION`, normalized without a leading `v`). The checker compares the detected `opencode --version` strictly: **only when the detected version is valid and strictly lower than the supported version** (`detected < supported`) does it mark an update available and, after approval, drain/stop repo-owned `opencode serve` daemons recorded in `~/.gemini/run/antigravity-delegation-mcp/` (and legacy `~/.gemini/run/agy-opencode/`) and run `opencode upgrade <version>` (with `shell=False` and no npm fallback), then verify `opencode --version`. Equal or newer versions do nothing. If the installed version is missing, empty, or unreadable, detection is treated as an error: no automatic upgrade is attempted and a warning instructs the user to reinstall OpenCode v2.6.7.
+
+### MCP control
+
+`opencode_server_control` supports:
+
+- `action="check_updates"` — check the selected `components` (`["mcp"]`, `["opencode"]`, or both) and return the update plan (also cached).
+- `action="patch"` — check, approve, and apply updates. Parameters: `ui="auto"|"window"|"elicitation"`, `components`, `dry_run`, `confirm`. With `ui="auto"` and no MCP Elicitation support, it returns `{needs_approval: true, plan}` so the agent can ask the user and re-call with `confirm=true`. Patching `mcp` drains pooled daemons before applying; MCP updates require an MCP server restart.
+- Startup update checks are enabled by `DELEGATION_AUTO_CHECK_UPDATES=true` and reuse the cache at `DELEGATION_UPDATE_CACHE_FILE` (default `~/.gemini/config/antigravity-delegation-mcp-updates.json`) for `DELEGATION_UPDATE_CHECK_INTERVAL_S` seconds (default `86400`); `status` surfaces any cached `updates_available`.
+
+### ApprovalInteractor seam and version rules
+
+- The patcher core (`src/agy_opencode_mcp/patcher/`) is UI-agnostic and imports neither `tkinter` nor `mcp`. Approval is a decoupled seam: sync `ApprovalInteractor.request_approval(plan) -> ApprovalDecision` and async `AsyncApprovalInteractor` in `patcher/interfaces.py`, implemented by `TkApprovalWindow`, `CliApprovalInteractor`, `McpElicitationInteractor`, and `AutoApproveInteractor`. Any interactor (or future UI) drives the same `PatcherService`: cancel/decline performs zero mutations, partial component selection is honored, a failure in one updater is isolated (`partial_failure`) while remaining components continue, and dry-run never mutates.
+- **Mandatory version edge cases:** for the supported-version-only OpenCode checker, the target is always the pinned supported version (`v2.6.7` from `pyproject.toml`, override `DELEGATION_SUPPORTED_OPENCODE_VERSION`). A valid detected version strictly lower than the supported version (`detected < supported`) marks an update available and uses `opencode upgrade <version>`; equal or newer versions do nothing. A missing, blank, or unreadable installed version (or an unreadable supported target) is a detection error that performs no automatic upgrade and returns a warning instructing you to reinstall OpenCode v2.6.7. Generic release-tag comparisons remain strict SemVer (leading `v` and build metadata ignored, release > prerelease) and never downgrade.
+
+---
+
 ## Exposed MCP Tools
 
 | Tool | Purpose |
@@ -222,9 +282,9 @@ Example: `./uninstall.sh --target-repo /path/to/target-repo --remove-venv`
 | `delegate_build` | Execute a scoped mutating work order (`objective`, `target_files`, `verification`, optional `session_id`, `isolation` = `auto`/`worktree`/`shared`, `base_ref`, `worktree_id`). |
 | `delegate_discover` | Run isolated, read-only codebase exploration (permission-enforced, asserts zero working-tree mutations). |
 | `opencode_list_models` | List available OpenCode models and providers. |
-| `opencode_server_control` | Check daemon `status` (targeted `daemon` + all pooled `daemons`), force `restart_daemon` (restarts the `opencode.exe` daemon, not the MCP server), `abort` a running `session_id`, or toggle delegation tools with `enable` / `disable` (`scope="session"` default or `"global"`). |
+| `opencode_server_control` | Check daemon `status` (targeted `daemon` + all pooled `daemons`), force `restart_daemon` (restarts the `opencode.exe` daemon, not the MCP server), `abort` a running `session_id`, toggle delegation tools with `enable` / `disable` (`scope="session"` default or `"global"`), check for updates with `check_updates`, or apply updates with `patch` (`ui="auto"\|"window"\|"elicitation"`, `components`, `dry_run`, `confirm`). |
 | `opencode_reply_interaction` | Submit a user's reply (or cancellation) to a pending OpenCode `permission` or `form` interaction surfaced via `status: "needs_input"` and resume the paused turn (synchronous turns or background workers; `wait=False` default, `wait=True` blocks until the worker finishes or pauses again). |
-| `opencode_worktree_control` | `list`, `diff`, `merge` (`strategy="merge"\|"squash"\|"cherry-pick"`), or `cleanup` managed per-lane Git worktrees under `<git-common-dir>/agy-opencode-worktrees/`. |
+| `opencode_worktree_control` | `list`, `diff`, `merge` (`strategy="merge"\|"squash"\|"cherry-pick"`), or `cleanup` managed per-lane Git worktrees under `<git-common-dir>/antigravity-delegation-mcp-worktrees/`. |
 | `delegate_spawn` | Launch a non-blocking background worker (`mode="build"\|"discover"`, build defaults to `isolation="worktree"`, optional `name`/`parent_session_id`) and return its `worker_id` immediately. |
 | `delegate_status` | Non-blocking snapshot of swarm workers (`state`, `session_id`, `directory`, `isolation`, `latest_breadcrumb`, `elapsed_s`, `pending_interaction`, `result`). |
 | `delegate_await` | Block until `mode="any"` or `mode="all"` (default) workers finish or any worker hits `needs_input` (~30s progress heartbeats, `timeout_s=600` default). |
@@ -263,11 +323,17 @@ Example: `./uninstall.sh --target-repo /path/to/target-repo --remove-venv`
 | `DELEGATION_WORKER_SHELL` | `auto` | Shell dialect guidance in worker prompts (`auto` detects PowerShell 5.1 on Windows vs POSIX, or force `powershell`/`posix`). |
 | `DELEGATION_ARCHIVE_DIR` | `.agents` | Root directory for automatic markdown session/discovery archives. |
 | `DELEGATION_PID_DIR` | working dir | Legacy `.opencode-serve.pid` path retained for CLI `status`/`disable` and uninstall compatibility (`v0.4.0` no longer writes this file). |
-| `DELEGATION_RUNTIME_DIR` | `~/.gemini/run/agy-opencode` | Directory for owner-scoped `mcp-<pid>.json` daemon manifests shared by pooled daemons and CLI cleanup. |
+| `DELEGATION_RUNTIME_DIR` | `~/.gemini/run/antigravity-delegation-mcp` | Directory for owner-scoped `mcp-<pid>.json` daemon manifests shared by pooled daemons and CLI cleanup. |
 | `DELEGATION_MAX_DAEMONS` | `8` | Maximum pooled `opencode serve` processes (one per canonical repo root); idle daemons are evicted when capacity is reached. |
 | `DELEGATION_DAEMON_IDLE_TTL_S` | `1800` | Idle seconds before an unreferenced pooled daemon is evicted (`0` disables TTL eviction). |
 | `DELEGATION_MAX_CONCURRENT_WORKERS` | `8` | Maximum background swarm workers running at once; excess `delegate_spawn` calls queue in `state="queued"`. |
 | `DELEGATION_AUTO_APPROVE` | `false` | Opt-in flag to send `autoApprove: true` on non-interactive `delegate_build` prompts when MCP Elicitation is unavailable. Disabled by default; always `false` when MCP Elicitation is active, during read-only `delegate_discover`, and on budget wrap-up prompts. |
+| `DELEGATION_MCP_GITHUB_REPO` | `gilbertkbch/Antigravity-Delegator-MCP` | GitHub `owner/repo` checked for the latest MCP server release by the patcher. |
+| `DELEGATION_SUPPORTED_OPENCODE_VERSION` | `2.6.7` (from `pyproject.toml`) | Supported OpenCode CLI version pinned for the installer, patcher, and `opencode upgrade <version>` target. Leading `v`/`V` is normalized; equal or newer versions are left untouched and detection errors warn to reinstall. |
+| `DELEGATION_OPENCODE_REGISTRY_URL` | `https://registry.npmjs.org/@opencode/cli/latest` | Legacy backward-compatible constant only; the OpenCode patcher is supported-version-only and does not query the npm registry over HTTP. |
+| `DELEGATION_AUTO_CHECK_UPDATES` | `true` | Run a short non-blocking startup update check when the cached update plan is missing or stale. |
+| `DELEGATION_UPDATE_CHECK_INTERVAL_S` | `86400` | Maximum age in seconds of the cached update plan before startup re-checks versions. |
+| `DELEGATION_UPDATE_CACHE_FILE` | `~/.gemini/config/antigravity-delegation-mcp-updates.json` | Path to the JSON cache of the last update plan (also surfaced by `status` and `check_updates`). |
 
 ---
 

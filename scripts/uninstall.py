@@ -22,8 +22,16 @@ from datetime import datetime, timezone
 from typing import Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SERVER_NAME = "agy-opencode-delegation"
-PLUGIN_NAME = "opencode-delegation"
+SERVER_NAME = "antigravity-delegation-mcp"
+PLUGIN_NAME = "antigravity-delegation-mcp"
+SKILL_NAME = "antigravity-delegation-mcp"
+RUNTIME_DIRNAME = "antigravity-delegation-mcp"
+# Previous-version registrations/folders are intentionally preserved here so users
+# upgrading from older releases can still uninstall those installations cleanly.
+LEGACY_SERVER_NAMES = ("agy-opencode-delegation",)  # v0.4.x MCP server registration
+LEGACY_PLUGIN_NAMES = ("opencode-delegation",)  # v0.4.x companion plugin folder
+LEGACY_SKILL_NAMES = ("opencode-delegation",)  # v0.4.x standalone skill folder
+LEGACY_RUNTIME_DIRNAMES = ("agy-opencode",)  # v0.4.x owner-manifest runtime folder
 IGNORE_ENTRIES = (
     ".opencode-serve.pid",
     ".agents/opencode/",
@@ -112,7 +120,10 @@ def uninstall_mcp_config(config_path: Path, *, dry_run: bool = False) -> str:
     if not isinstance(servers, dict):
         raise UninstallError(f"mcpServers must be a JSON object: {config_path}")
 
-    if SERVER_NAME not in servers:
+    present_names = [
+        name for name in (SERVER_NAME, *LEGACY_SERVER_NAMES) if name in servers
+    ]
+    if not present_names:
         return f"MCP registration is already absent: {config_path}"
 
     if dry_run:
@@ -122,7 +133,8 @@ def uninstall_mcp_config(config_path: Path, *, dry_run: bool = False) -> str:
     shutil.copy2(config_path, backup)
     print(f"Backed up MCP configuration: {backup}")
 
-    del servers[SERVER_NAME]
+    for name in present_names:
+        del servers[name]
     loaded["mcpServers"] = servers
     _atomic_write(config_path, json.dumps(loaded, indent=2, ensure_ascii=False) + "\n")
     return f"Removed MCP registration: {config_path}"
@@ -162,7 +174,7 @@ def uninstall_plugin(destination: Path, *, dry_run: bool = False) -> str:
 
 
 def uninstall_skill(destination: Path, *, dry_run: bool = False) -> str:
-    """Remove the standalone opencode-delegation skill directory if it is installed."""
+    """Remove the standalone antigravity-delegation-mcp skill directory if it is installed."""
     return _remove_managed_dir(destination, "standalone skill", dry_run=dry_run)
 
 
@@ -188,6 +200,11 @@ def uninstall_state_file(state_file: Path, *, dry_run: bool = False) -> str:
 def uninstall_mcp_cache(cache_dir: Path, *, dry_run: bool = False) -> str:
     """Remove Antigravity's cached MCP schema directory if present."""
     return _remove_managed_dir(cache_dir, "MCP schema cache", dry_run=dry_run)
+
+
+def uninstall_runtime_dir(destination: Path, *, dry_run: bool = False) -> str:
+    """Remove the owner-manifest runtime registry directory if present."""
+    return _remove_managed_dir(destination, "runtime directory", dry_run=dry_run)
 
 
 def _git_root(target: Path) -> Path:
@@ -287,6 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skill-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--state-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--mcp-cache-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--runtime-dir", type=Path, help=argparse.SUPPRESS)
     return parser
 
 
@@ -296,26 +314,66 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("error: Python 3.11 or newer is required.", file=sys.stderr)
         return 1
 
+    home = Path.home()
     config_path = (
         args.config_path
-        or Path.home() / ".gemini" / "config" / "mcp_config.json"
+        or home / ".gemini" / "config" / "mcp_config.json"
     ).expanduser()
     plugin_dir = (
         args.plugin_dir
-        or Path.home() / ".gemini" / "config" / "plugins" / PLUGIN_NAME
+        or home / ".gemini" / "config" / "plugins" / PLUGIN_NAME
     ).expanduser()
     skill_dir = (
         args.skill_dir
-        or Path.home() / ".gemini" / "config" / "skills" / PLUGIN_NAME
+        or home / ".gemini" / "config" / "skills" / SKILL_NAME
     ).expanduser()
     state_file = (
         args.state_file
-        or Path.home() / ".gemini" / "config" / "agy-opencode-state.json"
+        or home / ".gemini" / "config" / "agy-opencode-state.json"
     ).expanduser()
     mcp_cache_dir = (
         args.mcp_cache_dir
-        or Path.home() / ".gemini" / "antigravity" / "mcp" / SERVER_NAME
+        or home / ".gemini" / "antigravity" / "mcp" / SERVER_NAME
     ).expanduser()
+    runtime_dir = (
+        args.runtime_dir
+        or home / ".gemini" / "run" / RUNTIME_DIRNAME
+    ).expanduser()
+
+    # Previous-version cleanup only targets default locations when the caller did not
+    # pass an explicit override for that managed directory category.
+    legacy_plugin_dirs = (
+        []
+        if args.plugin_dir is not None
+        else [
+            (home / ".gemini" / "config" / "plugins" / name).expanduser()
+            for name in LEGACY_PLUGIN_NAMES
+        ]
+    )
+    legacy_skill_dirs = (
+        []
+        if args.skill_dir is not None
+        else [
+            (home / ".gemini" / "config" / "skills" / name).expanduser()
+            for name in LEGACY_SKILL_NAMES
+        ]
+    )
+    legacy_cache_dirs = (
+        []
+        if args.mcp_cache_dir is not None
+        else [
+            (home / ".gemini" / "antigravity" / "mcp" / name).expanduser()
+            for name in LEGACY_SERVER_NAMES
+        ]
+    )
+    legacy_runtime_dirs = (
+        []
+        if args.runtime_dir is not None
+        else [
+            (home / ".gemini" / "run" / name).expanduser()
+            for name in LEGACY_RUNTIME_DIRNAMES
+        ]
+    )
 
     try:
         print(uninstall_mcp_config(config_path, dry_run=args.dry_run))
@@ -323,6 +381,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(uninstall_skill(skill_dir, dry_run=args.dry_run))
         print(uninstall_state_file(state_file, dry_run=args.dry_run))
         print(uninstall_mcp_cache(mcp_cache_dir, dry_run=args.dry_run))
+        print(uninstall_runtime_dir(runtime_dir, dry_run=args.dry_run))
+        for legacy_dir in legacy_plugin_dirs:
+            if legacy_dir.is_symlink() or legacy_dir.exists():
+                print(uninstall_plugin(legacy_dir, dry_run=args.dry_run))
+        for legacy_dir in legacy_skill_dirs:
+            if legacy_dir.is_symlink() or legacy_dir.exists():
+                print(uninstall_skill(legacy_dir, dry_run=args.dry_run))
+        for legacy_dir in legacy_cache_dirs:
+            if legacy_dir.is_symlink() or legacy_dir.exists():
+                print(uninstall_mcp_cache(legacy_dir, dry_run=args.dry_run))
+        for legacy_dir in legacy_runtime_dirs:
+            if legacy_dir.is_symlink() or legacy_dir.exists():
+                print(uninstall_runtime_dir(legacy_dir, dry_run=args.dry_run))
         for target in args.target_repo:
             print(clean_target_gitignore(target, dry_run=args.dry_run))
         if args.remove_venv:
@@ -341,6 +412,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Standalone skill: {skill_dir}")
     print(f"Delegator state file: {state_file}")
     print(f"MCP schema cache: {mcp_cache_dir}")
+    print(f"Runtime directory: {runtime_dir}")
     if not args.dry_run:
         print(
             "Restart Antigravity to apply removal of the MCP server, "

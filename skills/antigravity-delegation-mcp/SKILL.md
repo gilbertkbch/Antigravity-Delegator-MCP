@@ -11,7 +11,7 @@ Use the `agy-opencode-delegation-mcp` tools (`delegate_build` and `delegate_disc
 
 Only when the `delegate_build` / `delegate_discover` tools are missing or disabled, or when the user explicitly asks to turn delegation on:
 
-1. Call `opencode_server_control` with `action="enable"` to turn the delegation tools on (and persist the enabled state). If the companion plugin is disabled, also run `agy plugin enable opencode-delegation` (or `agy-opencode enable`) if needed.
+1. Call `opencode_server_control` with `action="enable"` to turn the delegation tools on (and persist the enabled state). If the companion plugin is disabled, also run `agy plugin enable antigravity-delegation-mcp` (or `agy-opencode enable`) if needed.
 2. Confirm to the user with the exact wording: "Opencode delegate has been successfully turned on."
 
 Do not call `opencode_server_control` with `action="enable"` when the delegation tools are already enabled and available, unless the user explicitly asked to turn them on.
@@ -64,6 +64,7 @@ Do not call `opencode_server_control` with `action="enable"` when the delegation
 - With `OPENCODE_AUTO_SERVE=false`, it never spawns implicitly: it reuses an already-running daemon for the same directory or **fails fast** with an actionable error. Start it explicitly with `opencode_server_control` `action="restart_daemon"`, or leave auto-serve enabled.
 - **Long-running turns & keep-alive**: `setup.py` registers `"timeoutSeconds"` in `mcp_config.json` (default `3600`s; configurable via `--timeout-seconds`, including `-1` for no timeout) so Antigravity's default 3-minute MCP tool-call limit does not cut off long turns; `limits.wall_clock_s` defaults to `1200`s (20 min; ceiling `7200`s), `limits.max_output_chars` defaults to `10000` (ceiling `20000`), and `verification.timeout_s` defaults to `300`s (5 min). `wall_clock_s` pauses indefinitely while waiting on interactive user prompts, and the turn runner emits periodic `notifications/progress` heartbeats (~every 30s) when SSE is quiet.
 - **Soft-deadline wrap-up**: near the end of `wall_clock_s` (at `min(80%, wall_clock_s - 90s)`, reserve capped at 25%; inactive below 60s) the server interrupts the worker and asks the same session for a text-only synthesis, so an over-scoped turn returns a partial report instead of nothing. The hard deadline still applies.
+- **Updates**: check with `opencode_server_control(action="check_updates")` and apply with `opencode_server_control(action="patch")` (prefer `ui="auto"`; if it returns `needs_approval`, ask the user and re-call with `confirm=true`), or run `patch.ps1` / `patch.sh` / `agy-opencode update`.
 
 ## OpenCode Interactive Prompts (`permission.asked` & `form.created`)
 

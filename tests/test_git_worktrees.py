@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from agy_opencode_mcp.util.git import (
+    LEGACY_WORKTREES_DIR_NAME,
+    WORKTREES_DIR_NAME,
     GitError,
     create_worktree,
     list_worktrees,
@@ -84,7 +86,7 @@ def test_lane_and_base_ref_validation(tmp_path: Path) -> None:
 async def test_worktree_create_list_diff_stat_merge_and_remove(tmp_path: Path) -> None:
     _init_repo(tmp_path)
     entry = await create_worktree(tmp_path, "lane-a")
-    common = tmp_path / ".git" / "agy-opencode-worktrees"
+    common = tmp_path / ".git" / WORKTREES_DIR_NAME
     assert entry.path == (common / "lane-a").resolve()
     assert entry.branch_name == "agy-oc/lane-a"
     assert entry.path.is_dir()
@@ -124,10 +126,34 @@ async def test_worktree_create_list_diff_stat_merge_and_remove(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_list_and_remove_worktree_recognize_legacy_worktree_dir(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    legacy_root = tmp_path / ".git" / LEGACY_WORKTREES_DIR_NAME
+    legacy_lane = legacy_root / "lane-legacy"
+    legacy_root.mkdir(parents=True)
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "agy-oc/lane-legacy", str(legacy_lane), "HEAD"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    listed = await list_worktrees(tmp_path)
+    assert [item.lane_id for item in listed] == ["lane-legacy"]
+    assert listed[0].path == legacy_lane.resolve()
+    assert listed[0].branch_name == "agy-oc/lane-legacy"
+
+    await remove_worktree(tmp_path, "lane-legacy", force=True)
+    assert not legacy_lane.exists()
+    assert await list_worktrees(tmp_path) == []
+
+
+@pytest.mark.asyncio
 async def test_worktree_squash_and_cherry_pick_strategies(tmp_path: Path) -> None:
     _init_repo(tmp_path)
     await create_worktree(tmp_path, "lane-squash")
-    wt = tmp_path / ".git" / "agy-opencode-worktrees" / "lane-squash"
+    wt = tmp_path / ".git" / WORKTREES_DIR_NAME / "lane-squash"
     (wt / "src" / "app.py").write_text("VALUE = 3\n", encoding="utf-8")
     squash_commit = await merge_worktree(tmp_path, "lane-squash", strategy="squash")
     assert len(squash_commit) == 40
@@ -140,7 +166,7 @@ async def test_worktree_squash_and_cherry_pick_strategies(tmp_path: Path) -> Non
     assert not wt.exists()
 
     await create_worktree(tmp_path, "lane-cp")
-    wt2 = tmp_path / ".git" / "agy-opencode-worktrees" / "lane-cp"
+    wt2 = tmp_path / ".git" / WORKTREES_DIR_NAME / "lane-cp"
     (wt2 / "src" / "other.py").write_text("OTHER = 9\n", encoding="utf-8")
     cp_commit = await merge_worktree(tmp_path, "lane-cp", strategy="cherry-pick")
     assert len(cp_commit) == 40
@@ -158,7 +184,7 @@ async def test_merge_worktree_rejects_no_changes_dirty_main_and_conflicts(tmp_pa
 
     # Dirty main working tree blocks merge unless force=True.
     await create_worktree(tmp_path, "lane-dirty")
-    wt = tmp_path / ".git" / "agy-opencode-worktrees" / "lane-dirty"
+    wt = tmp_path / ".git" / WORKTREES_DIR_NAME / "lane-dirty"
     (wt / "src" / "app.py").write_text("VALUE = 4\n", encoding="utf-8")
     (tmp_path / "untracked_main.txt").write_text("main dirt\n", encoding="utf-8")
     with pytest.raises(GitError, match="uncommitted changes"):
@@ -169,7 +195,7 @@ async def test_merge_worktree_rejects_no_changes_dirty_main_and_conflicts(tmp_pa
 
     # Merge conflict aborts cleanly and reports conflicting files.
     await create_worktree(tmp_path, "lane-conflict")
-    wt_c = tmp_path / ".git" / "agy-opencode-worktrees" / "lane-conflict"
+    wt_c = tmp_path / ".git" / WORKTREES_DIR_NAME / "lane-conflict"
     (wt_c / "src" / "app.py").write_text("VALUE = 'lane'\n", encoding="utf-8")
     (tmp_path / "src" / "app.py").write_text("VALUE = 'main'\n", encoding="utf-8")
     _git(tmp_path, "add", "src/app.py")

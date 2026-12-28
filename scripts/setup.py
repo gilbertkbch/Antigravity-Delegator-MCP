@@ -11,19 +11,27 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import datetime, timezone
-from typing import Sequence
+from typing import Callable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SERVER_NAME = "agy-opencode-delegation"
-PLUGIN_NAME = "opencode-delegation"
+SERVER_NAME = "antigravity-delegation-mcp"
+PLUGIN_NAME = "antigravity-delegation-mcp"
+SKILL_NAME = "antigravity-delegation-mcp"
+DEFAULT_SUPPORTED_OPENCODE_VERSION = "2.6.7"
+SUPPORTED_OPENCODE_VERSION_KEY = "supported_opencode_version"
+# Previous-version MCP server registration names. Kept so `--force` upgrades can
+# remove stale entries and avoid duplicate registrations in mcp_config.json.
+LEGACY_SERVER_NAMES = ("agy-opencode-delegation",)
 PLUGIN_SOURCE = REPO_ROOT / "plugins" / PLUGIN_NAME
-SKILL_SOURCE = REPO_ROOT / "skills" / PLUGIN_NAME
+SKILL_SOURCE = REPO_ROOT / "skills" / SKILL_NAME
 DEFAULT_ENV = {
     "OPENCODE_PORT": "0",
     "OPENCODE_AUTO_SERVE": "true",
@@ -103,6 +111,284 @@ def _parse_timeout_seconds(raw: str) -> int:
     return parsed
 
 
+_OPENCODE_VERSION_RE = re.compile(
+    r"[vV]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
+)
+_SEMVER_RE = re.compile(
+    r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?"
+)
+
+
+def get_supported_opencode_version(pyproject_path: Path | None = None) -> str:
+    """Read the supported OpenCode version from ``pyproject.toml``.
+
+    Uses ``[tool.agy_opencode_mcp].supported_opencode_version`` and removes
+    any leading ``v``/``V`` prefix. Falls back to the v2.6.7 default when the
+    file or setting is missing or unreadable.
+    """
+    path = (
+        Path(pyproject_path)
+        if pyproject_path is not None
+        else REPO_ROOT / "pyproject.toml"
+    )
+    if path.is_dir():
+        path = path / "pyproject.toml"
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except Exception:
+        return DEFAULT_SUPPORTED_OPENCODE_VERSION
+    tool = data.get("tool")
+    if not isinstance(tool, dict):
+        return DEFAULT_SUPPORTED_OPENCODE_VERSION
+    config = tool.get("agy_opencode_mcp")
+    if not isinstance(config, dict):
+        return DEFAULT_SUPPORTED_OPENCODE_VERSION
+    raw = config.get(SUPPORTED_OPENCODE_VERSION_KEY)
+    if isinstance(raw, str):
+        normalized = raw.strip().lstrip("vV")
+        if normalized:
+            return normalized
+    return DEFAULT_SUPPORTED_OPENCODE_VERSION
+
+
+def _normalize_version(version: str | None) -> str:
+    if version is None:
+        return ""
+    return str(version).strip().lstrip("vV")
+
+
+def _version_sort_key(version: str | None) -> tuple[object, ...] | None:
+    text = _normalize_version(version)
+    if not text:
+        return None
+    match = _SEMVER_RE.fullmatch(text)
+    if match is None:
+        return None
+    major, minor, patch = (int(match.group(index)) for index in (1, 2, 3))
+    prerelease = match.group(4)
+    if prerelease is None:
+        return (major, minor, patch, 1, ())
+    identifiers: list[tuple[int, object]] = []
+    for part in prerelease.split("."):
+        if not part:
+            return None
+        if part.isdigit():
+            identifiers.append((0, int(part)))
+        else:
+            identifiers.append((1, part))
+    return (major, minor, patch, 0, tuple(identifiers))
+
+
+def _parse_detected_version(output: str) -> str | None:
+    match = _OPENCODE_VERSION_RE.search(output or "")
+    if match is None:
+        return None
+    version = match.group(1)
+    if _version_sort_key(version) is None:
+        return None
+    return version
+
+
+def _stdin_is_interactive() -> bool:
+    stdin = getattr(sys, "stdin", None)
+    if stdin is None:
+        return False
+    try:
+        return bool(stdin.isatty())
+    except Exception:
+        return False
+
+
+def _ask_permission(
+    prompt_fn: Callable[[str], bool] | None, message: str
+) -> bool:
+    if prompt_fn is not None:
+        try:
+            return bool(prompt_fn(message))
+        except Exception:
+            return False
+    if not _stdin_is_interactive():
+        return False
+    try:
+        answer = input(f"{message} [y/N] ")
+    except (EOFError, KeyboardInterrupt, OSError):
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def _invoke_runner(
+    run_fn: Callable[..., object] | None, command: Sequence[str]
+) -> object:
+    argv = list(command)
+    if run_fn is not None:
+        return run_fn(argv, shell=False, check=False, capture_output=True, text=True)
+    return subprocess.run(
+        argv,
+        shell=False,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _runner_returncode(result: object) -> int:
+    if result is None:
+        return 1
+    return int(getattr(result, "returncode", 0))
+
+
+def _runner_text(result: object, attribute: str) -> str:
+    value = getattr(result, attribute, "") or ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def ensure_opencode(
+    *,
+    supported_version: str | None = None,
+    install_prerequisites: bool = False,
+    yes: bool = False,
+    dry_run: bool = False,
+    skip: bool = False,
+    opencode_bin: str | None = None,
+    npm_bin: str | None = None,
+    prompt_fn: Callable[[str], bool] | None = None,
+    run_fn: Callable[..., object] | None = None,
+) -> str:
+    """Check, install, or permission-gated upgrade OpenCode CLI.
+
+    Never raises for a missing binary, detection failure, or declined
+    permission; returns an actionable warning/status message instead.
+    """
+    if skip:
+        return "Skipped OpenCode CLI check/install/upgrade (--skip-opencode)."
+
+    supported = _normalize_version(supported_version)
+    if not supported:
+        supported = get_supported_opencode_version()
+    if _version_sort_key(supported) is None:
+        supported = DEFAULT_SUPPORTED_OPENCODE_VERSION
+    target_label = f"v{supported}"
+
+    resolved_npm = str(npm_bin).strip() if npm_bin is not None else ""
+    if not resolved_npm:
+        resolved_npm = shutil.which("npm") or "npm"
+    install_cmd = [resolved_npm, "install", "-g", f"@opencode/cli@{supported}"]
+    install_cmd_text = " ".join(install_cmd)
+    manual_upgrade = f"opencode upgrade {supported}"
+
+    if opencode_bin is None:
+        resolved_opencode = shutil.which("opencode")
+    else:
+        resolved_opencode = str(opencode_bin).strip() or None
+
+    if not resolved_opencode:
+        if not install_prerequisites:
+            return (
+                f"Warning: OpenCode CLI is not installed. Install supported "
+                f"{target_label} with: {install_cmd_text}"
+            )
+        if dry_run:
+            return f"Would install OpenCode CLI {target_label}: {install_cmd_text}"
+        if not yes:
+            prompt = (
+                f"OpenCode CLI is missing. Install supported {target_label} with "
+                f"'{install_cmd_text}' now?"
+            )
+            if not _ask_permission(prompt_fn, prompt):
+                return (
+                    f"Warning: OpenCode CLI installation was not approved. Install "
+                    f"supported {target_label} manually with: {install_cmd_text}"
+                )
+        try:
+            result = _invoke_runner(run_fn, install_cmd)
+        except Exception as exc:
+            return (
+                f"Warning: OpenCode CLI installation failed: {exc}. Install "
+                f"supported {target_label} manually with: {install_cmd_text}"
+            )
+        if _runner_returncode(result) != 0:
+            detail = (
+                _runner_text(result, "stderr").strip()
+                or _runner_text(result, "stdout").strip()
+            )
+            suffix = f": {detail}" if detail else ""
+            return (
+                f"Warning: OpenCode CLI installation failed{suffix}. Install "
+                f"supported {target_label} manually with: {install_cmd_text}"
+            )
+        return f"Installed OpenCode CLI {target_label}."
+
+    def _detection_error() -> str:
+        return (
+            "Warning: there was an error detecting the OpenCode version; reinstall "
+            f"OpenCode {target_label} (for example: {manual_upgrade} or "
+            f"{install_cmd_text})."
+        )
+
+    try:
+        result = _invoke_runner(run_fn, [resolved_opencode, "--version"])
+    except Exception:
+        return _detection_error()
+    if _runner_returncode(result) != 0:
+        return _detection_error()
+    version_output = (
+        _runner_text(result, "stdout").strip()
+        or _runner_text(result, "stderr").strip()
+    )
+    detected = _parse_detected_version(version_output)
+    if detected is None:
+        return _detection_error()
+
+    detected_key = _version_sort_key(detected)
+    supported_key = _version_sort_key(supported)
+    if detected_key is None or supported_key is None:
+        return _detection_error()
+    if not detected_key < supported_key:
+        return (
+            f"OpenCode v{detected} meets the supported version {target_label}; "
+            "no action needed."
+        )
+
+    upgrade_cmd = [resolved_opencode, "upgrade", supported]
+    if dry_run:
+        return (
+            f"Would upgrade OpenCode from v{detected} to {target_label}: "
+            f"{manual_upgrade}"
+        )
+    if not yes:
+        prompt = (
+            f"OpenCode v{detected} is unsupported; the supported version is "
+            f"{target_label}. Upgrade now with '{' '.join(upgrade_cmd)}'?"
+        )
+        if not _ask_permission(prompt_fn, prompt):
+            return (
+                f"Warning: OpenCode v{detected} is unsupported (supported version: "
+                f"{target_label}). Upgrade manually with: {manual_upgrade}"
+            )
+    try:
+        result = _invoke_runner(run_fn, upgrade_cmd)
+    except Exception as exc:
+        return (
+            f"Warning: OpenCode upgrade to {target_label} failed: {exc}. Upgrade "
+            f"manually with: {manual_upgrade}"
+        )
+    if _runner_returncode(result) != 0:
+        detail = (
+            _runner_text(result, "stderr").strip()
+            or _runner_text(result, "stdout").strip()
+        )
+        suffix = f": {detail}" if detail else ""
+        return (
+            f"Warning: OpenCode upgrade to {target_label} failed{suffix}. Upgrade "
+            f"manually with: {manual_upgrade}"
+        )
+    return f"Upgraded OpenCode from v{detected} to {target_label}."
+
+
 def install_mcp_config(
     config_path: Path,
     executable: Path,
@@ -138,7 +424,8 @@ def install_mcp_config(
         "timeoutSeconds": effective_timeout,
     }
     existing = servers.get(SERVER_NAME)
-    if existing == entry:
+    stale_legacy = [name for name in LEGACY_SERVER_NAMES if name in servers]
+    if existing == entry and not (force and stale_legacy):
         return f"MCP registration is already current: {config_path}"
     if existing is not None and not force:
         raise SetupError(
@@ -148,6 +435,11 @@ def install_mcp_config(
 
     action = "update" if existing is not None else "add"
     if dry_run:
+        if force and stale_legacy:
+            return (
+                f"Would {action} MCP registration and remove legacy server entries: "
+                f"{config_path}"
+            )
         return f"Would {action} MCP registration: {config_path}"
 
     if config_path.exists():
@@ -156,6 +448,11 @@ def install_mcp_config(
         shutil.copy2(config_path, backup)
         print(f"Backed up MCP configuration: {backup}")
 
+    if force:
+        # Remove stale previous-version registrations after backup so v0.4.x upgrades
+        # do not leave duplicate MCP server entries in mcp_config.json.
+        for legacy_name in LEGACY_SERVER_NAMES:
+            servers.pop(legacy_name, None)
     servers[SERVER_NAME] = entry
     config["mcpServers"] = servers
     _atomic_write(config_path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
@@ -286,7 +583,7 @@ def install_skill(
     force: bool = False,
     dry_run: bool = False,
 ) -> str:
-    """Install the standalone opencode-delegation skill through a staging directory."""
+    """Install the standalone skill through a staging directory."""
     return _install_directory(
         source,
         destination,
@@ -451,6 +748,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicitly replace the repository .venv",
     )
     parser.add_argument(
+        "--skip-opencode",
+        action="store_true",
+        help="Skip checking, installing, or upgrading the OpenCode CLI",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Approve OpenCode CLI installation/upgrade without prompting",
+    )
+    parser.add_argument(
         "--timeout-seconds",
         type=_parse_timeout_seconds,
         default=DEFAULT_TIMEOUT_SECONDS,
@@ -481,6 +788,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             recreate=args.recreate_venv,
             dry_run=args.dry_run,
         )
+        print(
+            ensure_opencode(
+                install_prerequisites=args.install_prerequisites,
+                yes=args.yes,
+                dry_run=args.dry_run,
+                skip=args.skip_opencode,
+            )
+        )
         config_path = (
             args.config_path
             or Path.home() / ".gemini" / "config" / "mcp_config.json"
@@ -491,7 +806,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ).expanduser()
         skill_dir = (
             args.skill_dir
-            or Path.home() / ".gemini" / "config" / "skills" / PLUGIN_NAME
+            or Path.home() / ".gemini" / "config" / "skills" / SKILL_NAME
         ).expanduser()
         print(
             install_mcp_config(
@@ -532,7 +847,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Standalone skill: {skill_dir}")
     if not args.dry_run:
         print("Restart Antigravity to load the MCP server, companion plugin, and standalone skill.")
-    print("OpenCode CLI installation and provider authentication remain a separate prerequisite.")
+    print(
+        f"Supported OpenCode version: v{get_supported_opencode_version()}. "
+        "OpenCode provider authentication remains a separate prerequisite."
+    )
     return 0
 
 

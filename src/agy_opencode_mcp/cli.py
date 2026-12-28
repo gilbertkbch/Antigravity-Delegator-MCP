@@ -10,23 +10,31 @@ from collections.abc import Sequence
 from typing import Any
 
 from .config import ServerConfig
+from .patcher.interactions import (
+    AutoApproveInteractor,
+    CliApprovalInteractor,
+    TkApprovalWindow,
+)
+from .patcher.interfaces import ALL_COMPONENTS, ComponentId
+from .patcher.service import create_default_patcher, save_cached_update_plan
 from .state import (
     cleanup_dead_owner_daemons,
     cleanup_orphan_pid,
     is_opencode_pid_alive,
+    legacy_runtime_dirs,
     list_owner_manifests,
     read_delegator_enabled,
     read_pid_file,
     write_delegator_enabled,
 )
 
-PLUGIN_NAME = "opencode-delegation"
+PLUGIN_NAME = "antigravity-delegation-mcp"
 ENABLE_MESSAGE = "Opencode delegate has been successfully turned on."
 DISABLE_MESSAGE = "Opencode delegate has been successfully turned off."
 
 
 def _run_agy_plugin(action: str, *, plugin_name: str = PLUGIN_NAME) -> dict[str, Any]:
-    """Best-effort `agy plugin <action> opencode-delegation`, graceful when agy is missing."""
+    """Best-effort `agy plugin <action> antigravity-delegation-mcp`, graceful when agy is missing."""
     command = ["agy", "plugin", action, plugin_name]
     try:
         completed = subprocess.run(
@@ -91,6 +99,10 @@ def set_enabled(enabled: bool, config: ServerConfig | None = None) -> dict[str, 
     else:
         write_delegator_enabled(state_file, False)
         reaped = cleanup_dead_owner_daemons(cfg.runtime_dir)
+        # Also reap dead owner daemons left in previous-version runtime directories.
+        for legacy_dir in legacy_runtime_dirs():
+            if legacy_dir.is_dir():
+                reaped.extend(cleanup_dead_owner_daemons(legacy_dir))
         cleanup_orphan_pid(cfg.pid_file)
         plugin = _run_agy_plugin("disable")
         message = DISABLE_MESSAGE
@@ -115,6 +127,89 @@ def disable(config: ServerConfig | None = None) -> dict[str, Any]:
     return set_enabled(False, config)
 
 
+def _build_patcher(config: ServerConfig) -> Any:
+    return create_default_patcher(
+        repo=config.mcp_github_repo,
+        opencode_bin=config.opencode_bin,
+        supported_opencode_version=config.supported_opencode_version,
+        runtime_dirs=(config.runtime_dir,),
+    )
+
+
+def _make_cli_interactor(*, json_output: bool) -> CliApprovalInteractor:
+    if json_output:
+        # Keep stdout machine-readable when --json is combined with an interactive CLI prompt.
+        try:
+            return CliApprovalInteractor(output_stream=sys.stderr)
+        except TypeError:  # pragma: no cover - defensive for test doubles
+            return CliApprovalInteractor()
+    return CliApprovalInteractor()
+
+
+def _select_update_interactor(args: argparse.Namespace) -> Any:
+    if bool(getattr(args, "assume_yes", False)):
+        return AutoApproveInteractor()
+    if getattr(args, "ui", "window") == "cli":
+        return _make_cli_interactor(json_output=bool(getattr(args, "json_output", False)))
+    return TkApprovalWindow()
+
+
+def _selected_components(args: argparse.Namespace) -> tuple[ComponentId, ...]:
+    raw = getattr(args, "component", None) or []
+    if not raw:
+        return ALL_COMPONENTS
+    return tuple(raw)
+
+
+def _save_update_cache(plan: Any, config: ServerConfig) -> None:
+    try:
+        save_cached_update_plan(plan, config.update_cache_file)
+    except Exception:
+        # Cache writes are best-effort and must never break the update command.
+        pass
+
+
+def _run_update(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    config = ServerConfig.from_env()
+    components = _selected_components(args)
+    check_only = bool(getattr(args, "check_only", False))
+    dry_run = bool(getattr(args, "dry_run", False))
+    mode = "check" if check_only else ("dry_run" if dry_run else "run")
+    try:
+        patcher = _build_patcher(config)
+        if check_only:
+            plan = patcher.check_for_updates(components)
+            _save_update_cache(plan, config)
+            payload: dict[str, Any] = plan.to_dict()
+            payload["command"] = "update"
+            payload["mode"] = "check"
+            return payload, 0
+
+        interactor = _select_update_interactor(args)
+        result = patcher.run(
+            interactor,
+            components=components,
+            dry_run=dry_run,
+            force_prompt=bool(getattr(args, "force_prompt", False)),
+        )
+    except Exception as exc:
+        payload = {
+            "command": "update",
+            "mode": mode,
+            "overall_status": "failed",
+            "error": str(exc),
+            "results": [],
+        }
+        return payload, 1
+
+    _save_update_cache(result.plan, config)
+    payload = result.to_dict()
+    payload["command"] = "update"
+    payload["mode"] = mode
+    rc = 1 if result.overall_status in {"failed", "partial_failure"} else 0
+    return payload, rc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agy-opencode",
@@ -134,7 +229,90 @@ def build_parser() -> argparse.ArgumentParser:
             dest="json_output",
             default=argparse.SUPPRESS,
         )
+    update_parser = subparsers.add_parser(
+        "update",
+        help="Check for and apply AGY MCP and OpenCode updates",
+    )
+    update_parser.add_argument(
+        "--ui",
+        choices=("window", "cli"),
+        default="window",
+        help="Approval surface (default: desktop window).",
+    )
+    update_parser.add_argument(
+        "--check",
+        action="store_true",
+        dest="check_only",
+        help="Only check versions and report the update plan.",
+    )
+    update_parser.add_argument(
+        "--yes",
+        action="store_true",
+        dest="assume_yes",
+        help="Approve all available updates without prompting.",
+    )
+    update_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help="Preview update actions without mutating installed components.",
+    )
+    update_parser.add_argument(
+        "--component",
+        action="append",
+        choices=("mcp", "opencode"),
+        help="Limit checking/updating to one component (repeatable).",
+    )
+    update_parser.add_argument(
+        "--force-prompt",
+        action="store_true",
+        dest="force_prompt",
+        help="Show approval UI even when all components are up to date.",
+    )
+    update_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+    )
     return parser
+
+
+def _emit_update(payload: dict[str, Any], *, json_output: bool) -> None:
+    if json_output:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    mode = payload.get("mode")
+    if mode == "check":
+        print(f"Update check — {payload.get('checked_at', 'unknown')}")
+        components = payload.get("components") or []
+        if not payload.get("has_updates"):
+            print("All checked components are up to date.")
+        for item in components:
+            component = item.get("component", "?")
+            installed = item.get("installed_version") or "unknown"
+            latest = item.get("latest_version") or "unknown"
+            if item.get("update_available"):
+                print(f"  - {component}: {installed} -> {latest} (update available)")
+            else:
+                print(f"  - {component}: {installed} (up to date)")
+            if item.get("error"):
+                print(f"      Error: {item['error']}")
+        return
+    print(f"Update status: {payload.get('overall_status', 'unknown')}")
+    if payload.get("error"):
+        print(f"Error: {payload['error']}")
+    for item in payload.get("results") or []:
+        component = item.get("component", "?")
+        status = item.get("status", "?")
+        previous = item.get("previous_version") or "unknown"
+        target = item.get("target_version")
+        suffix = f" -> {target}" if target else ""
+        print(f"  - {component}: {status} ({previous}{suffix})")
+        if item.get("error"):
+            print(f"      Error: {item['error']}")
+    if payload.get("restart_required"):
+        print("Restart the MCP server to finish applying updates.")
 
 
 def _emit(payload: dict[str, Any], *, json_output: bool) -> None:
@@ -142,6 +320,9 @@ def _emit(payload: dict[str, Any], *, json_output: bool) -> None:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return
     command = payload.get("command")
+    if command == "update":
+        _emit_update(payload, json_output=False)
+        return
     if command in {"enable", "disable"}:
         print(payload["message"])
         plugin = payload.get("plugin")
@@ -191,6 +372,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.command == "disable":
         payload = disable()
         payload["command"] = "disable"
+    elif args.command == "update":
+        payload, rc = _run_update(args)
+        if bool(args.json_output):
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            _emit_update(payload, json_output=False)
+        return rc
     else:
         parser.print_help()
         return 2
