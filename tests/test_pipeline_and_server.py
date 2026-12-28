@@ -293,6 +293,8 @@ async def test_mcp_server_registers_10_tools_and_returns_structured_errors(tmp_p
         "delegate_status",
         "delegate_await",
         "delegate_abort",
+        "opencode_model_settings",
+        "opencode_manage_provider",
     ]
 
     # Boundary validation error surfaces as isError=True with structuredContent

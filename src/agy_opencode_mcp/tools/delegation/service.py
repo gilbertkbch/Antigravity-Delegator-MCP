@@ -20,8 +20,10 @@ from ...contract.models import (
     LimitsSpec,
     ListModelsResult,
     ModelInfo,
+    ModelSettingsResult,
     ModelSpec,
     PendingInteraction,
+    ProviderManageResult,
     ServerControlResult,
     TargetFiles,
     TurnTelemetry,
@@ -42,6 +44,14 @@ from ...contract.validate import (
 )
 from ...daemon.http_client import OpenCodeClient, OpenCodeHTTPError, extract_model_identity
 from ...daemon.manager import DaemonManager, DaemonPool, DaemonStartupError, coerce_daemon_pool
+from ...harness.adapter import CustomProviderSpec, HarnessAdapter
+from ...harness.opencode import OpenCodeHarnessAdapter
+from ...harness.portal import DirectApiPortalServer
+from ...settings import (
+    load_settings,
+    reset_model_settings as _reset_model_settings,
+    update_model_settings as _update_model_settings,
+)
 from ...stream.interactions import InteractionCallback
 from ...stream.sanitize import sanitize_text
 from ...stream.token_guard import ProgressCallback, TokenGuard
@@ -238,10 +248,14 @@ class DelegationService:
         daemon: DaemonPool | DaemonManager,
         client: OpenCodeClient,
         locks: SessionLockManager | None = None,
+        harness: HarnessAdapter | None = None,
     ) -> None:
         self.config = config
         self.daemon = coerce_daemon_pool(daemon)
         self.client = client
+        self.harness: HarnessAdapter = harness or OpenCodeHarnessAdapter(
+            self.daemon, client, config
+        )
         self.locks = locks or SessionLockManager()
         self._paused_turns: dict[str, _PausedTurn] = {}
         budget_policy = BudgetPolicy(
@@ -650,9 +664,9 @@ class DelegationService:
             return set()
 
     async def list_models(self, provider: str | None = None, directory: str | None = None) -> ListModelsResult:
-        """Enumerate available OpenCode models."""
+        """Enumerate available models via the active `HarnessAdapter` alongside live settings."""
         target_dir = Path(directory).expanduser().resolve() if directory else self.config.default_directory
-        raw_models = await self.client.list_models(directory=target_dir)
+        raw_models = await self.harness.list_models(provider=provider, directory=target_dir)
         models: list[ModelInfo] = []
         for entry in raw_models:
             if not isinstance(entry, dict):
@@ -669,7 +683,211 @@ class DelegationService:
                     context_window=entry.get("contextWindow") or entry.get("context_window"),
                 )
             )
-        return ListModelsResult(models=models)
+        active = load_settings(self.config.settings_file)
+        return ListModelsResult(
+            models=models,
+            default_model=active.default_model.to_dict(),
+            fallback_models=[item.to_dict() for item in active.fallback_models],
+        )
+
+    def manage_model_settings(
+        self,
+        action: Literal["get", "set", "reset"] = "get",
+        *,
+        default_model: dict[str, Any] | str | None = None,
+        fallback_models: list[Any] | None = None,
+    ) -> ModelSettingsResult:
+        """Read, update, or reset persisted default model and top-3 fallback alternatives."""
+        settings_path = self.config.settings_file
+        if action == "get":
+            current = load_settings(settings_path)
+            msg = (
+                f"Default model: {current.default_model.qualified}. "
+                f"Top fallbacks: {', '.join(m.display_label for m in current.fallback_models) or 'none'}."
+            )
+        elif action == "set":
+            if default_model is None and fallback_models is None:
+                raise ValidationError(
+                    "Provide at least one of `default_model` or `fallback_models` when action='set'."
+                )
+            try:
+                current = _update_model_settings(
+                    settings_path,
+                    default_model=default_model,
+                    fallback_models=fallback_models,
+                )
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+            msg = (
+                f"Updated model settings (active immediately, no restart required). "
+                f"Default: {current.default_model.qualified}; "
+                f"Fallbacks ({len(current.fallback_models)}): "
+                f"{', '.join(m.display_label for m in current.fallback_models) or 'none'}."
+            )
+        elif action == "reset":
+            current = _reset_model_settings(settings_path)
+            msg = f"Reset model settings to built-in default ({current.default_model.qualified})."
+        else:  # pragma: no cover - guarded by Literal validation
+            raise ValidationError(f"Unknown model settings action: {action!r}.")
+
+        return ModelSettingsResult(
+            action=action,
+            ok=True,
+            default_model=current.default_model.to_dict(),
+            fallback_models=[item.to_dict() for item in current.fallback_models],
+            settings_file=str(settings_path),
+            opencode_location=(
+                current.opencode_location.to_dict()
+                if current.opencode_location is not None
+                else None
+            ),
+            message=msg,
+        )
+
+    async def manage_provider(
+        self,
+        action: Literal["list", "open_portal", "import_env", "verify_cli"] = "list",
+        *,
+        provider_id: str | None = None,
+        env_var: str | None = None,
+        label: str | None = None,
+        directory: str | None = None,
+        wait_timeout_s: float = 300.0,
+        open_browser: bool = True,
+    ) -> ProviderManageResult:
+        """Inspect or onboard Direct API providers inside the active harness without leaking secrets."""
+        target_dir = Path(directory).expanduser().resolve() if directory else self.config.default_directory
+
+        if action == "list":
+            providers = await self.harness.list_providers(directory=target_dir)
+            return ProviderManageResult(
+                action="list",
+                ok=True,
+                harness=self.harness.name,
+                providers=[p.to_dict() for p in providers],
+                message=f"Found {len(providers)} provider integration(s) in {self.harness.name}.",
+            )
+
+        if action == "import_env":
+            if not provider_id or not provider_id.strip():
+                raise ValidationError("`provider_id` is required for action='import_env'.")
+            if not env_var or not env_var.strip():
+                raise ValidationError("`env_var` is required for action='import_env'.")
+            secret = (os.environ.get(env_var.strip()) or "").strip()
+            if not secret:
+                return ProviderManageResult(
+                    action="import_env",
+                    ok=False,
+                    harness=self.harness.name,
+                    provider_id=provider_id.strip(),
+                    error=f"Environment variable `{env_var.strip()}` is not set or is empty.",
+                )
+            res = await self.harness.connect_provider_key(
+                provider_id.strip(),
+                secret,
+                label=label,
+                directory=target_dir,
+            )
+            return ProviderManageResult(
+                action="import_env",
+                ok=res.ok,
+                harness=self.harness.name,
+                provider_id=res.provider_id,
+                provider_name=res.provider_name,
+                added_models=[dict(m) for m in res.added_models],
+                recommended_default=dict(res.recommended_default) if res.recommended_default else None,
+                ask_set_default=res.ask_set_default,
+                message=res.message,
+                error=res.error,
+            )
+
+        if action == "verify_cli":
+            verify_fn = getattr(self.harness, "verify_cli_providers", None)
+            if not callable(verify_fn):
+                raise ValidationError(
+                    f"Harness `{self.harness.name}` does not support CLI provider verification."
+                )
+            res = await verify_fn(provider_id=provider_id, directory=target_dir)
+            return ProviderManageResult(
+                action="verify_cli",
+                ok=res.ok,
+                harness=self.harness.name,
+                provider_id=res.provider_id,
+                provider_name=res.provider_name,
+                added_models=[dict(m) for m in res.added_models],
+                recommended_default=dict(res.recommended_default) if res.recommended_default else None,
+                ask_set_default=res.ask_set_default,
+                message=res.message,
+                error=res.error,
+            )
+
+        if action == "open_portal":
+            providers = await self.harness.list_providers(directory=target_dir)
+            loop = asyncio.get_running_loop()
+
+            def _connect_builtin_sync(pid: str, key: str, lbl: str | None) -> Any:
+                fut = asyncio.run_coroutine_threadsafe(
+                    self.harness.connect_provider_key(pid, key, label=lbl, directory=target_dir),
+                    loop,
+                )
+                return fut.result(timeout=60.0)
+
+            def _configure_custom_sync(spec: CustomProviderSpec) -> Any:
+                fut = asyncio.run_coroutine_threadsafe(
+                    self.harness.configure_custom_provider(spec, directory=target_dir),
+                    loop,
+                )
+                return fut.result(timeout=60.0)
+
+            portal = DirectApiPortalServer(
+                providers=providers,
+                on_connect_builtin=_connect_builtin_sync,
+                on_configure_custom=_configure_custom_sync,
+            )
+            portal_url = portal.start()
+            browser_opened = portal.open_browser() if open_browser else False
+            try:
+                res = await asyncio.to_thread(portal.wait, max(1.0, float(wait_timeout_s)))
+            finally:
+                portal.stop()
+
+            if portal.cancelled:
+                return ProviderManageResult(
+                    action="open_portal",
+                    ok=False,
+                    harness=self.harness.name,
+                    portal_url=portal_url,
+                    browser_opened=browser_opened,
+                    cancelled=True,
+                    message="Direct API setup was cancelled by the user.",
+                )
+            if res is None:
+                return ProviderManageResult(
+                    action="open_portal",
+                    ok=False,
+                    harness=self.harness.name,
+                    portal_url=portal_url,
+                    browser_opened=browser_opened,
+                    timed_out=True,
+                    message="Timed out waiting for Direct API submission in the local browser form.",
+                    error="Portal timed out before submission.",
+                )
+            return ProviderManageResult(
+                action="open_portal",
+                ok=res.ok,
+                harness=self.harness.name,
+                provider_id=res.provider_id,
+                provider_name=res.provider_name,
+                added_models=[dict(m) for m in res.added_models],
+                recommended_default=dict(res.recommended_default) if res.recommended_default else None,
+                ask_set_default=res.ask_set_default,
+                portal_url=portal_url,
+                browser_opened=browser_opened,
+                message=res.message,
+                error=res.error,
+            )
+
+        raise ValidationError(f"Unknown provider action: {action!r}.")
 
     async def server_control(
         self,

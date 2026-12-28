@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy-opencode-delegation-mcp"
-version = "0.4.0"
-description = "Persistent, scope-enforced, token-guarded OpenCode delegation MCP server for Google Antigravity"
+version = "0.5.0"
+description = "Antigravity-Delegator-MCP: persistent, scope-enforced, token-guarded harness delegation MCP server for Google Antigravity"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

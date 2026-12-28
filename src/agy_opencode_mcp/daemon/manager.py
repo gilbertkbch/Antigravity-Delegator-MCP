@@ -71,9 +71,20 @@ class DaemonInfo:
 
 
 def resolve_opencode_binary(configured: str | None = None) -> str:
-    """Resolve the `opencode` executable, preferring native binaries on Windows."""
+    """Resolve the `opencode` executable: explicit -> stored location -> managed dir -> PATH."""
     if configured:
         return configured
+
+    from ..harness.runtime import managed_binary_path
+    from ..settings import read_opencode_location
+
+    stored = read_opencode_location()
+    if stored is not None and Path(stored.path).expanduser().is_file():
+        return str(Path(stored.path).expanduser().resolve())
+
+    managed_bin = managed_binary_path()
+    if managed_bin.is_file():
+        return str(managed_bin.resolve())
 
     if os.name == "nt":
         for candidate in ("opencode.exe", "opencode.cmd"):
@@ -91,7 +102,7 @@ def resolve_opencode_binary(configured: str | None = None) -> str:
         return found
 
     raise DaemonStartupError(
-        "Could not locate `opencode` CLI binary. Install `@opencode/cli` or set OPENCODE_BIN."
+        "Could not locate `opencode` CLI binary. Run setup to install the managed OpenCode binary or set OPENCODE_BIN."
     )
 
 

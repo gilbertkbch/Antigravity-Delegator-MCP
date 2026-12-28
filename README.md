@@ -1,7 +1,7 @@
 <div align="center">
 
-<h1>AGY-OpenCode Delegation MCP</h1>
-<h2>AGY commands: /opencode-delegate &bull; /opencode-delegator-off</h2>
+<h1>Antigravity-Delegator-MCP</h1>
+<h2>AGY commands: /opencode-delegation &bull; /opencode-delegator-off &bull; /opencode-add-api &bull; /opencode-models</h2>
 
 <h3><em>Cut Antigravity Tokens Usage by Delegating to Opencode Executor</em></h3>
 <h3><em>Added Executor Scope &amp; Token Governance</em></h3>
@@ -127,14 +127,18 @@ flowchart TB
 
 - **`/opencode-delegation`** — the standalone skill at [`skills/antigravity-delegation-mcp/SKILL.md`](skills/antigravity-delegation-mcp/SKILL.md) (frontmatter keeps `name: opencode-delegation` so the `/opencode-delegation` command continues to work). Its Step 0 auto-enable is conditional: it only calls `opencode_server_control(action="enable")` (plus `agy plugin enable antigravity-delegation-mcp` if the companion plugin is disabled) when the `delegate_build` / `delegate_discover` tools are missing/disabled or when the user explicitly asks to turn delegation on. When toggled on, it replies with the exact wording: `Opencode delegate has been successfully turned on.` It does not re-enable when the delegation tools are already enabled and available.
 - **`/opencode-delegator-off`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md). It calls `opencode_server_control(action="disable")`, disables the plugin with `agy plugin disable antigravity-delegation-mcp` (or `agy-opencode disable`), and replies with `Opencode delegate has been successfully turned off.`
+- **`/opencode-add-api`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-add-api/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-add-api/SKILL.md). Opens a local-only (`127.0.0.1`) masked browser form (or guides OpenCode CLI `opencode auth login`) to add a Direct API key directly into the OpenCode harness without the key ever entering chat or leaving your computer, then asks via `ask_question` whether to set the newly connected model as your default.
+- **`/opencode-models`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md). Inspects live models and lets you customize your default delegation model and top-3 fallback alternatives (persisted in `~/.gemini/config/antigravity-delegation-mcp-settings.json`, hot-reloaded with zero restart).
 
 Equivalent CLI controls are available through both `agy-opencode` and `agy-opencode-mcp`:
 
 ```powershell
-agy-opencode status [--json]    # show enabled state, state file, PID file, and PID liveness
-agy-opencode enable             # persist enabled=true and run `agy plugin enable antigravity-delegation-mcp`
-agy-opencode disable            # persist enabled=false, clean up daemon PID, disable the plugin
-agy-opencode-mcp status|enable|disable
+agy-opencode status [--json]            # show enabled state, state file, PID file, and PID liveness
+agy-opencode enable                     # persist enabled=true and run `agy plugin enable antigravity-delegation-mcp`
+agy-opencode disable                    # persist enabled=false, clean up daemon PID, disable the plugin
+agy-opencode api list|add               # list or add Direct API providers via local 127.0.0.1 form or OpenCode CLI
+agy-opencode config show|set-default|set-fallbacks|reset
+agy-opencode-mcp status|enable|disable|update|config|api
 ```
 
 The toggle is persisted in `~/.gemini/config/agy-opencode-state.json` (override with `DELEGATION_STATE_FILE`).
@@ -143,15 +147,13 @@ The toggle is persisted in `~/.gemini/config/agy-opencode-state.json` (override 
 
 ## Prerequisites & Setup
 
-### 1. Install and Authenticate OpenCode CLI
+### 1. Bundled OpenCode Harness (Automatic — No Separate Install Required)
 
-Because the server manages `opencode serve` as a child process, install and authenticate OpenCode first:
+OpenCode lives behind the `HarnessAdapter` seam (`src/agy_opencode_mcp/harness/adapter.py`), preparing the server for future Codex and Claude Code harnesses. During installation:
 
-1. Install OpenCode CLI (e.g. `npm install -g @opencode/cli` or via your package manager).
-2. Verify installation: `opencode --version` (macOS/Linux) or `opencode.cmd --version` (Windows).
-3. Configure your provider API keys / auth if required.
-
-> **Latest supported OpenCode version:** this release supports and pins **v2.6.7**, read at runtime from `[tool.agy_opencode_mcp].supported_opencode_version` in [`pyproject.toml`](pyproject.toml). Install the pinned CLI directly with `npm install -g @opencode/cli@2.6.7`. The installer and standalone patcher both use this single supported version rather than querying the latest npm release.
+- **If NO OpenCode is detected on your machine:** `setup.py` automatically downloads and SHA-512 verifies the latest supported OpenCode binary (**v2.6.7**, read from `[tool.agy_opencode_mcp].supported_opencode_version` in [`pyproject.toml`](pyproject.toml)) using pure Python (zero Node.js/npm required; supports Windows, macOS, and Linux) into `~/.gemini/runtime/antigravity-delegation-mcp/opencode/`, and stores its path in `~/.gemini/config/antigravity-delegation-mcp-settings.json`.
+- **If OpenCode is ALREADY installed on your machine:** `setup.py` does **not** install a duplicate copy; it stores the detected binary location so the patcher can update it, and runs the patcher check on first installation to verify it meets the latest supported version (**v2.6.7**).
+- **Shared global OpenCode profile:** Both managed and user-installed OpenCode binaries share `~/.config/opencode` and `~/.local/share/opencode` so existing credentials work seamlessly. Use `/opencode-add-api` (or `agy-opencode api add`) anytime to add a direct API key via a local-only `127.0.0.1` masked browser form.
 
 ### 2. Initiate Git Repo in Your Working Directory
 
@@ -175,9 +177,8 @@ The installer verifies Git and Python 3.11+, creates `.venv`, installs the packa
 
 **Pinned OpenCode installer behavior:**
 - The installer reads `supported_opencode_version` (`v2.6.7`) from `pyproject.toml`.
-- If an installed OpenCode is older than the supported version, the installer asks for permission first, explaining that the detected version is unsupported and naming the target `v2.6.7`, before running `opencode upgrade 2.6.7`. Declining (or running non-interactively without `--yes`) skips the upgrade and prints a warning with the manual `opencode upgrade 2.6.7` command; setup still completes.
-- If the `opencode` binary is missing and `--install-prerequisites` is passed, the installer asks permission first (unless `--yes`) before running `npm install -g @opencode/cli@2.6.7`. Without `--install-prerequisites` it prints the pinned install command as a warning without failing setup. `--dry-run` only previews install/upgrade commands.
-- Equal or newer OpenCode versions are left untouched. If the installed version cannot be detected, the installer warns to reinstall OpenCode v2.6.7 and does not attempt an automatic upgrade.
+- If NO OpenCode binary is detected, the installer automatically downloads and SHA-512 verifies the platform binary into `~/.gemini/runtime/antigravity-delegation-mcp/opencode/` (pure Python, zero Node/npm required) and stores its path in `~/.gemini/config/antigravity-delegation-mcp-settings.json`.
+- If an existing OpenCode binary is detected, its path is stored for the patcher and the first-install patcher check verifies it against `v2.6.7`. If older, it asks for permission first (unless `--yes`) before upgrading; equal or newer versions are left untouched; unreadable versions warn to reinstall `v2.6.7`. `--dry-run` only previews actions without writing files.
 
 Options:
 - `--dry-run`: preview planned changes without writing files or waiting on stdin.
@@ -213,7 +214,7 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 chmod +x uninstall.sh && ./uninstall.sh
 ```
 
-By default the uninstaller removes the MCP server registration from `~/.gemini/config/mcp_config.json` (reverting its `timeoutSeconds` setting as well), deletes the companion plugin at `~/.gemini/config/plugins/antigravity-delegation-mcp/`, deletes the standalone skill at `~/.gemini/config/skills/antigravity-delegation-mcp/`, deletes the persisted delegator state file at `~/.gemini/config/agy-opencode-state.json`, deletes Antigravity's cached MCP schema directory at `~/.gemini/antigravity/mcp/antigravity-delegation-mcp/`, and removes the runtime directory at `~/.gemini/run/antigravity-delegation-mcp/`. It also cleans up legacy previous-version installations: the `agy-opencode-delegation` MCP server registration (and its `~/.gemini/antigravity/mcp/agy-opencode-delegation/` cache), the `opencode-delegation` companion plugin and standalone skill folders (`~/.gemini/config/plugins/opencode-delegation/` and `~/.gemini/config/skills/opencode-delegation/`), and the `agy-opencode` runtime folder (`~/.gemini/run/agy-opencode/`). Legacy cleanup only targets default locations, and unrelated `mcpServers` entries, other top-level `mcp_config.json` keys, and unrelated plugin/skill/runtime folders are preserved. An existing MCP configuration is backed up before it is modified. Owner manifests under `~/.gemini/run/antigravity-delegation-mcp/` are removed by the MCP server on clean shutdown; if the server exited uncleanly, run `agy-opencode disable` before uninstalling to reap stale manifests and their orphaned `opencode serve` daemons. Hidden overrides (`--config-path`, `--plugin-dir`, `--skill-dir`, `--state-file`, `--mcp-cache-dir`, `--runtime-dir`) are available for isolated uninstalls and tests.
+By default the uninstaller removes the MCP server registration from `~/.gemini/config/mcp_config.json` (reverting its `timeoutSeconds` setting as well), deletes the companion plugin at `~/.gemini/config/plugins/antigravity-delegation-mcp/`, deletes the standalone skill at `~/.gemini/config/skills/antigravity-delegation-mcp/`, deletes the persisted delegator state file at `~/.gemini/config/agy-opencode-state.json`, deletes the persisted settings file at `~/.gemini/config/antigravity-delegation-mcp-settings.json`, deletes Antigravity's cached MCP schema directory at `~/.gemini/antigravity/mcp/antigravity-delegation-mcp/`, removes the runtime directory at `~/.gemini/run/antigravity-delegation-mcp/`, and removes **ONLY** the MCP-installed OpenCode binary inside `~/.gemini/runtime/antigravity-delegation-mcp/opencode/` (never touching any OpenCode binary the user installed separately elsewhere on the machine, and never deleting `~/.config/opencode` or `~/.local/share/opencode`). It also cleans up legacy previous-version installations: the `agy-opencode-delegation` MCP server registration (and its `~/.gemini/antigravity/mcp/agy-opencode-delegation/` cache), the `opencode-delegation` companion plugin and standalone skill folders (`~/.gemini/config/plugins/opencode-delegation/` and `~/.gemini/config/skills/opencode-delegation/`), and the `agy-opencode` runtime folder (`~/.gemini/run/agy-opencode/`). Legacy cleanup only targets default locations, and unrelated `mcpServers` entries, other top-level `mcp_config.json` keys, and unrelated plugin/skill/runtime folders are preserved. An existing MCP configuration is backed up before it is modified. Owner manifests under `~/.gemini/run/antigravity-delegation-mcp/` are removed by the MCP server on clean shutdown; if the server exited uncleanly, run `agy-opencode disable` before uninstalling to reap stale manifests and their orphaned `opencode serve` daemons. Hidden overrides (`--config-path`, `--plugin-dir`, `--skill-dir`, `--state-file`, `--settings-file`, `--mcp-cache-dir`, `--runtime-dir`, `--managed-opencode-dir`) are available for isolated uninstalls and tests.
 
 Options:
 - `--dry-run`: preview removals without writing files (no backups, deletions, or directory creation).
@@ -282,7 +283,9 @@ Examples: `agy-opencode update --check --json`, `agy-opencode update --ui cli --
 |---|---|
 | `delegate_build` | Execute a scoped mutating work order (`objective`, `target_files`, `verification`, optional `session_id`, `isolation` = `auto`/`worktree`/`shared`, `base_ref`, `worktree_id`). |
 | `delegate_discover` | Run isolated, read-only codebase exploration (permission-enforced, asserts zero working-tree mutations). |
-| `opencode_list_models` | List available OpenCode models and providers. |
+| `opencode_list_models` | List available OpenCode models and providers alongside the active `default_model` and configured top-3 `fallback_models`. |
+| `opencode_model_settings` | Read (`get`), customize (`set`), or `reset` the persisted default delegation model and top-3 fallback alternatives (hot-reloaded immediately without restart). |
+| `opencode_manage_provider` | Onboard Direct API providers inside the OpenCode harness (`list`, local-only `127.0.0.1` masked web form `open_portal`, local `import_env`, or `verify_cli` after CLI setup); prompts whether to set the newly connected model as default. |
 | `opencode_server_control` | Check daemon `status` (targeted `daemon` + all pooled `daemons`), force `restart_daemon` (restarts the `opencode.exe` daemon, not the MCP server), `abort` a running `session_id`, toggle delegation tools with `enable` / `disable` (`scope="session"` default or `"global"`), check for updates with `check_updates`, or apply updates with `patch` (`ui="auto"\|"window"\|"elicitation"`, `components`, `dry_run`, `confirm`). |
 | `opencode_reply_interaction` | Submit a user's reply (or cancellation) to a pending OpenCode `permission` or `form` interaction surfaced via `status: "needs_input"` and resume the paused turn (synchronous turns or background workers; `wait=False` default, `wait=True` blocks until the worker finishes or pauses again). |
 | `opencode_worktree_control` | `list`, `diff`, `merge` (`strategy="merge"\|"squash"\|"cherry-pick"`), or `cleanup` managed per-lane Git worktrees under `<git-common-dir>/antigravity-delegation-mcp-worktrees/`. |
@@ -335,6 +338,8 @@ Examples: `agy-opencode update --check --json`, `agy-opencode update --ui cli --
 | `DELEGATION_AUTO_CHECK_UPDATES` | `true` | Run a short non-blocking startup update check when the cached update plan is missing or stale. |
 | `DELEGATION_UPDATE_CHECK_INTERVAL_S` | `86400` | Maximum age in seconds of the cached update plan before startup re-checks versions. |
 | `DELEGATION_UPDATE_CACHE_FILE` | `~/.gemini/config/antigravity-delegation-mcp-updates.json` | Path to the JSON cache of the last update plan (also surfaced by `status` and `check_updates`). |
+| `DELEGATION_SETTINGS_FILE` | `~/.gemini/config/antigravity-delegation-mcp-settings.json` | Path to the persisted hot-reloaded settings file storing `default_model`, top-3 `fallback_models`, and `opencode_location`. |
+| `DELEGATION_MANAGED_OPENCODE_DIR` | `~/.gemini/runtime/antigravity-delegation-mcp/opencode` | Directory where the installer provisions a managed OpenCode binary ONLY when no OpenCode is detected on the machine, and the ONLY OpenCode directory removed on uninstall. |
 
 ---
 

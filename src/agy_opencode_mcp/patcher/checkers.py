@@ -283,6 +283,15 @@ class OpenCodeReleaseChecker(_BaseChecker):
         env_bin = os.environ.get("OPENCODE_BIN")
         if env_bin and env_bin.strip():
             return env_bin.strip()
+        from ..harness.runtime import managed_binary_path
+        from ..settings import read_opencode_location
+
+        stored = read_opencode_location()
+        if stored is not None and Path(stored.path).expanduser().is_file():
+            return str(Path(stored.path).expanduser().resolve())
+        managed_bin = managed_binary_path()
+        if managed_bin.is_file():
+            return str(managed_bin.resolve())
         if os.name == "nt":
             for candidate in ("opencode.exe", "opencode.cmd", "opencode"):
                 found = shutil.which(candidate)

@@ -8,12 +8,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
+from .harness.runtime import default_managed_opencode_dir
 from .patcher.interfaces import (
     DEFAULT_MCP_GITHUB_REPO,
     DEFAULT_OPENCODE_REGISTRY_URL,
     get_supported_opencode_version,
 )
 from .patcher.service import default_update_cache_file
+from .settings import default_settings_file
 from .state import default_runtime_dir, default_state_file
 
 
@@ -92,6 +94,8 @@ class ServerConfig:
     auto_check_updates: bool = True
     update_check_interval_s: int = 86400
     update_cache_file: Path = field(default_factory=default_update_cache_file)
+    settings_file: Path = field(default_factory=default_settings_file)
+    managed_opencode_dir: Path = field(default_factory=default_managed_opencode_dir)
 
     @classmethod
     def from_env(cls, default_directory: Path | None = None) -> "ServerConfig":
@@ -118,6 +122,18 @@ class ServerConfig:
             Path(update_cache_raw).expanduser()
             if update_cache_raw is not None
             else default_update_cache_file()
+        )
+        settings_raw = _env_value("DELEGATION_SETTINGS_FILE")
+        settings_file = (
+            Path(settings_raw).expanduser()
+            if settings_raw is not None
+            else default_settings_file()
+        )
+        managed_opencode_raw = _env_value("DELEGATION_MANAGED_OPENCODE_DIR")
+        managed_opencode_dir = (
+            Path(managed_opencode_raw).expanduser()
+            if managed_opencode_raw is not None
+            else default_managed_opencode_dir()
         )
         return cls(
             opencode_bin=_env_value("OPENCODE_BIN"),
@@ -156,6 +172,8 @@ class ServerConfig:
             auto_check_updates=_env_bool("DELEGATION_AUTO_CHECK_UPDATES", True),
             update_check_interval_s=_env_number("DELEGATION_UPDATE_CHECK_INTERVAL_S", 86400, int),
             update_cache_file=update_cache_file,
+            settings_file=settings_file,
+            managed_opencode_dir=managed_opencode_dir,
         )
 
     @property

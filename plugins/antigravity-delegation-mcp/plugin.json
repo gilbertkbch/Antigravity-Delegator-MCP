@@ -1,12 +1,12 @@
 {
   "name": "antigravity-delegation-mcp",
-  "displayName": "OpenCode Delegation",
-  "version": "0.4.0",
-  "description": "Companion plugin for antigravity-delegation-mcp teaching delegation discipline, minimal target_files scoping, DeepSeek v4.1 Flash free-to-paid model fallback, worktree isolation, and background swarm workers.",
+  "displayName": "Antigravity-Delegator-MCP",
+  "version": "0.5.0",
+  "description": "Companion plugin for Antigravity-Delegator-MCP teaching delegation discipline, minimal target_files scoping, customizable default & top-3 fallback models, local-only direct API onboarding, worktree isolation, and background swarm workers.",
   "suggestedPrompts": [
     "Delegate a scoped multi-file code change with independent test verification",
     "Run read-only codebase discovery in an isolated OpenCode session",
     "Spawn parallel background workers in isolated worktrees and await their results",
-    "List available OpenCode models or switch away from the free default model"
+    "Add a direct API key to OpenCode (/opencode-add-api) or customize my default and top-3 fallback models (/opencode-models)"
   ]
 }

@@ -134,17 +134,63 @@ def should_recommend_fresh_session(status: str, peak: int, wrapped_up: bool) -> 
     )
 
 
-def format_model_fallback_hint(error_text: str, model: ModelSpec) -> str:
-    """Return actionable model-switching guidance when the default or requested model fails."""
+def format_model_fallback_hint(
+    error_text: str,
+    model: ModelSpec,
+    *,
+    default_model: Any | None = None,
+    fallback_models: Sequence[Any] | None = None,
+) -> str:
+    """Return actionable model-switching guidance using the user's configured fallback models."""
+    from ...settings import FallbackModelOption, load_settings
+
     lowered = error_text.lower()
-    is_default_free = model.provider == "opencode" and model.id == "deepseek-v4.1-flash-free"
-    if not is_default_free and not any(tok in lowered for tok in _RATE_LIMIT_OR_MODEL_HINTS):
+    active_settings = None
+    if default_model is None or fallback_models is None:
+        active_settings = load_settings()
+
+    if default_model is None and active_settings is not None:
+        is_default = (
+            (model.provider or "") == active_settings.default_model.provider
+            and (model.id or "") == active_settings.default_model.id
+        )
+    elif default_model is not None:
+        is_default = (
+            (model.provider or "") == getattr(default_model, "provider", "")
+            and (model.id or "") == getattr(default_model, "id", "")
+        )
+    else:
+        is_default = model.provider == "opencode" and model.id == "deepseek-v4.1-flash-free"
+
+    if not is_default and not any(tok in lowered for tok in _RATE_LIMIT_OR_MODEL_HINTS):
         return ""
+
+    raw_fallbacks = (
+        fallback_models
+        if fallback_models is not None
+        else (active_settings.fallback_models if active_settings is not None else ())
+    )
+    options: list[str] = []
+    for item in raw_fallbacks:
+        parsed = FallbackModelOption.from_raw(item)
+        if parsed is None:
+            continue
+        if parsed.label and parsed.label != parsed.qualified:
+            options.append(f"{parsed.label} (`{parsed.qualified}`)")
+        else:
+            options.append(f"`{parsed.qualified}`")
+
     model_label = f"{model.provider}/{model.id}" if model.provider and model.id else (model.id or "default")
+    if options:
+        alternatives_text = ", ".join(options)
+        return (
+            f"\n\n[Model fallback required] `{model_label}` encountered an error (rate limit or model/provider issue). "
+            f"Call `opencode_list_models` and ask the user via `ask_question` whether to switch to one of their "
+            f"configured top alternatives ({alternatives_text}) or specify another model available in OpenCode."
+        )
     return (
         f"\n\n[Model fallback required] `{model_label}` encountered an error (rate limit or model/provider issue). "
-        "Call `opencode_list_models` and ask the user whether to switch to the paid DeepSeek v4.1 Flash model "
-        "or specify another model available in OpenCode."
+        "Call `opencode_list_models` and ask the user via `ask_question` which available OpenCode model to switch to."
     )
 
 

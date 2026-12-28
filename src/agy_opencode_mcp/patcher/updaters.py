@@ -680,6 +680,15 @@ class OpenCodeUpdater:
         env_bin = os.environ.get("OPENCODE_BIN")
         if env_bin and env_bin.strip():
             return env_bin.strip()
+        from ..harness.runtime import managed_binary_path
+        from ..settings import read_opencode_location
+
+        stored = read_opencode_location()
+        if stored is not None and Path(stored.path).expanduser().is_file():
+            return str(Path(stored.path).expanduser().resolve())
+        managed_bin = managed_binary_path()
+        if managed_bin.is_file():
+            return str(managed_bin.resolve())
         if os.name == "nt":
             for candidate in ("opencode.exe", "opencode.cmd", "opencode"):
                 found = shutil.which(candidate)
@@ -816,35 +825,59 @@ class OpenCodeUpdater:
                 f"Failed to drain OpenCode daemons: {exc}",
             )
         opencode_bin = self._resolve_opencode_bin()
+        from ..harness.runtime import (
+            default_managed_opencode_dir,
+            install_managed_opencode,
+            is_path_inside_managed_dir,
+        )
+        from ..settings import save_opencode_location
+
+        is_managed_bin = is_path_inside_managed_dir(opencode_bin)
         _notify(observer, "opencode", "upgrade", f"Upgrading OpenCode to {target}")
-        try:
-            upgrade_res = _run_command(
-                [opencode_bin, "upgrade", target],
-                timeout=self._command_timeout,
-            )
-        except Exception as exc:
-            return self._failed(
-                status,
-                target,
-                steps + [f"opencode_upgrade_failed:{type(exc).__name__}"],
-                f"OpenCode upgrade to {target} could not run: {exc}. "
-                f"Run `opencode upgrade {target}` manually and retry.",
-            )
-        if upgrade_res.returncode != 0:
-            detail = _proc_output(upgrade_res) or str(upgrade_res.returncode)
-            raw_output = (
-                f"{getattr(upgrade_res, 'stdout', '') or ''}\n"
-                f"{getattr(upgrade_res, 'stderr', '') or ''}"
-            )
-            hint = _opencode_lock_hint(raw_output)
-            return self._failed(
-                status,
-                target,
-                steps + [f"opencode_upgrade_failed:{upgrade_res.returncode}"],
-                f"OpenCode upgrade to {target} failed (exit {upgrade_res.returncode}): "
-                f"{detail}.{hint} Run `opencode upgrade {target}` manually and retry.",
-            )
-        steps.append(f"opencode_upgrade:{target}")
+        if is_managed_bin:
+            try:
+                runtime_info = install_managed_opencode(
+                    version=target,
+                    install_dir=default_managed_opencode_dir(),
+                )
+                opencode_bin = runtime_info.binary_path
+                steps.append(f"managed_opencode_install:{target}")
+            except Exception as exc:
+                return self._failed(
+                    status,
+                    target,
+                    steps + [f"managed_opencode_install_failed:{type(exc).__name__}"],
+                    f"Managed OpenCode update to {target} failed: {exc}",
+                )
+        else:
+            try:
+                upgrade_res = _run_command(
+                    [opencode_bin, "upgrade", target],
+                    timeout=self._command_timeout,
+                )
+            except Exception as exc:
+                return self._failed(
+                    status,
+                    target,
+                    steps + [f"opencode_upgrade_failed:{type(exc).__name__}"],
+                    f"OpenCode upgrade to {target} could not run: {exc}. "
+                    f"Run `opencode upgrade {target}` manually and retry.",
+                )
+            if upgrade_res.returncode != 0:
+                detail = _proc_output(upgrade_res) or str(upgrade_res.returncode)
+                raw_output = (
+                    f"{getattr(upgrade_res, 'stdout', '') or ''}\n"
+                    f"{getattr(upgrade_res, 'stderr', '') or ''}"
+                )
+                hint = _opencode_lock_hint(raw_output)
+                return self._failed(
+                    status,
+                    target,
+                    steps + [f"opencode_upgrade_failed:{upgrade_res.returncode}"],
+                    f"OpenCode upgrade to {target} failed (exit {upgrade_res.returncode}): "
+                    f"{detail}.{hint} Run `opencode upgrade {target}` manually and retry.",
+                )
+            steps.append(f"opencode_upgrade:{target}")
         _notify(observer, "opencode", "verify", "Verifying OpenCode version")
         detected: str | None = None
         try:
@@ -874,6 +907,13 @@ class OpenCodeUpdater:
         else:
             steps.append("version_check_unreadable")
             new_version = target
+        with contextlib.suppress(Exception):
+            if Path(opencode_bin).expanduser().is_file():
+                save_opencode_location(
+                    opencode_bin,
+                    managed=is_managed_bin,
+                    version=new_version,
+                )
         result = ComponentPatchResult(
             component="opencode",
             previous_version=previous,

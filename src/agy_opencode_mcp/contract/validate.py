@@ -143,9 +143,18 @@ async def _validate_path_list(
 
 def _default_model_spec(model: ModelSpec | None, config: ServerConfig) -> ModelSpec:
     if model is None or (model.provider is None and model.id is None):
+        from ..settings import load_settings
+
+        settings = load_settings(config.settings_file)
+        if settings.has_explicit_default:
+            provider = settings.default_model.provider
+            model_id = settings.default_model.id
+        else:
+            provider = config.default_provider
+            model_id = config.default_model
         return ModelSpec(
-            provider=config.default_provider,
-            id=config.default_model,
+            provider=provider,
+            id=model_id,
             variant=model.variant if model is not None else "default",
         )
     return model

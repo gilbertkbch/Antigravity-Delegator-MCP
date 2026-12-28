@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Uninstall and deregister the AGY OpenCode Delegation MCP server.
+"""Uninstall and deregister the Antigravity-Delegator-MCP server.
 
 This script uses only the Python standard library. The uninstall.ps1 and
 uninstall.sh launchers locate a compatible Python interpreter before invoking it.
 It reverses the changes made by scripts/setup.py: MCP registration, the companion
-plugin, optional target .gitignore entries, and the optional virtual environment.
+plugin, standalone skill, settings/state files, MCP-managed OpenCode binary ONLY
+inside `~/.gemini/runtime/antigravity-delegation-mcp/opencode/`, optional target
+.gitignore entries, and the optional virtual environment.
 """
 
 from __future__ import annotations
@@ -207,6 +209,48 @@ def uninstall_runtime_dir(destination: Path, *, dry_run: bool = False) -> str:
     return _remove_managed_dir(destination, "runtime directory", dry_run=dry_run)
 
 
+def uninstall_settings_file(settings_file: Path, *, dry_run: bool = False) -> str:
+    """Remove the persisted model & OpenCode-location settings file if present."""
+    if settings_file.is_dir() and not settings_file.is_symlink():
+        raise UninstallError(f"Settings file path is a directory: {settings_file}")
+    if not settings_file.exists() and not settings_file.is_symlink():
+        return f"Settings file is already absent: {settings_file}"
+    if dry_run:
+        return f"Would remove settings file: {settings_file}"
+    try:
+        settings_file.unlink()
+    except FileNotFoundError:
+        return f"Settings file is already absent: {settings_file}"
+    except OSError as exc:
+        raise UninstallError(f"Could not remove settings file {settings_file}: {exc}") from exc
+    return f"Removed settings file: {settings_file}"
+
+
+def uninstall_managed_opencode(managed_opencode_dir: Path, *, dry_run: bool = False) -> str:
+    """Remove ONLY the MCP-managed OpenCode directory (`.../antigravity-delegation-mcp/opencode`).
+
+    Safety invariant: NEVER removes any externally installed user OpenCode binary
+    or shared global OpenCode config/data (`~/.config/opencode`, `~/.local/share/opencode`).
+    """
+    resolved = Path(managed_opencode_dir).expanduser()
+    parts = [p.lower() for p in resolved.parts]
+    if len(parts) < 2 or parts[-2:] != [RUNTIME_DIRNAME.lower(), "opencode"]:
+        raise UninstallError(
+            "Refusing to remove non-managed OpenCode path: "
+            f"{resolved} (expected .../antigravity-delegation-mcp/opencode)."
+        )
+    message = _remove_managed_dir(resolved, "MCP-managed OpenCode binary", dry_run=dry_run)
+    # Clean up the parent `~/.gemini/runtime/antigravity-delegation-mcp/` if now empty.
+    if not dry_run:
+        parent = resolved.parent
+        try:
+            if parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+        except OSError:
+            pass
+    return message
+
+
 def _git_root(target: Path) -> Path:
     if not target.is_dir():
         raise UninstallError(f"Target repository directory does not exist: {target}")
@@ -305,6 +349,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--mcp-cache-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--runtime-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--settings-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--managed-opencode-dir", type=Path, help=argparse.SUPPRESS)
     return parser
 
 
@@ -338,6 +384,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     runtime_dir = (
         args.runtime_dir
         or home / ".gemini" / "run" / RUNTIME_DIRNAME
+    ).expanduser()
+    settings_file = (
+        args.settings_file
+        or home / ".gemini" / "config" / "antigravity-delegation-mcp-settings.json"
+    ).expanduser()
+    managed_opencode_dir = (
+        args.managed_opencode_dir
+        or home / ".gemini" / "runtime" / RUNTIME_DIRNAME / "opencode"
     ).expanduser()
 
     # Previous-version cleanup only targets default locations when the caller did not
@@ -380,8 +434,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(uninstall_plugin(plugin_dir, dry_run=args.dry_run))
         print(uninstall_skill(skill_dir, dry_run=args.dry_run))
         print(uninstall_state_file(state_file, dry_run=args.dry_run))
+        print(uninstall_settings_file(settings_file, dry_run=args.dry_run))
         print(uninstall_mcp_cache(mcp_cache_dir, dry_run=args.dry_run))
         print(uninstall_runtime_dir(runtime_dir, dry_run=args.dry_run))
+        print(uninstall_managed_opencode(managed_opencode_dir, dry_run=args.dry_run))
         for legacy_dir in legacy_plugin_dirs:
             if legacy_dir.is_symlink() or legacy_dir.exists():
                 print(uninstall_plugin(legacy_dir, dry_run=args.dry_run))
@@ -411,8 +467,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Companion plugin: {plugin_dir}")
     print(f"Standalone skill: {skill_dir}")
     print(f"Delegator state file: {state_file}")
+    print(f"Settings file: {settings_file}")
     print(f"MCP schema cache: {mcp_cache_dir}")
     print(f"Runtime directory: {runtime_dir}")
+    print(f"MCP-managed OpenCode directory: {managed_opencode_dir}")
     if not args.dry_run:
         print(
             "Restart Antigravity to apply removal of the MCP server, "

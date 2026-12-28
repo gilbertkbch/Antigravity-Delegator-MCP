@@ -1,0 +1,513 @@
+"""OpenCode implementation of the `HarnessAdapter` seam.
+
+Wraps `DaemonPool`, `OpenCodeClient`, OpenCode v2 integration/credential APIs,
+and shared global OpenCode custom provider config (`~/.config/opencode/opencode.json`).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from ..config import ServerConfig
+from ..daemon.http_client import OpenCodeClient, OpenCodeHTTPError, extract_model_identity
+from ..daemon.manager import DaemonManager, DaemonPool, SingleDaemonPool, coerce_daemon_pool
+from .adapter import (
+    CustomProviderSpec,
+    ProviderConnectResult,
+    ProviderInfo,
+)
+
+_PROVIDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+WELL_KNOWN_PROVIDERS: tuple[ProviderInfo, ...] = (
+    ProviderInfo(id="deepseek", name="DeepSeek", auth_methods=("key",)),
+    ProviderInfo(id="openai", name="OpenAI", auth_methods=("key",)),
+    ProviderInfo(id="anthropic", name="Anthropic", auth_methods=("key",)),
+    ProviderInfo(id="google", name="Google Gemini", auth_methods=("key",)),
+    ProviderInfo(id="openrouter", name="OpenRouter", auth_methods=("key",)),
+    ProviderInfo(id="xai", name="xAI", auth_methods=("key",)),
+    ProviderInfo(id="groq", name="Groq", auth_methods=("key",)),
+    ProviderInfo(id="mistral", name="Mistral", auth_methods=("key",)),
+)
+
+
+def default_opencode_config_path() -> Path:
+    """Return the shared global OpenCode configuration file path (`~/.config/opencode/opencode.json`)."""
+    explicit = os.environ.get("OPENCODE_CONFIG")
+    if explicit and explicit.strip():
+        return Path(explicit.strip()).expanduser()
+    config_dir = os.environ.get("OPENCODE_CONFIG_DIR")
+    if config_dir and config_dir.strip():
+        return Path(config_dir.strip()).expanduser() / "opencode.json"
+    return Path.home() / ".config" / "opencode" / "opencode.json"
+
+
+def _redact_secret(text: str, secret: str) -> str:
+    if not secret:
+        return text
+    return text.replace(secret, "[REDACTED]")
+
+
+def _strip_jsonc_comments(text: str) -> str:
+    """Strip `//` and `/* ... */` comments outside strings so `.jsonc` can be parsed safely."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    escape = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in ("\r", "\n"):
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+
+
+def _normalize_models_for_provider(
+    models: list[dict[str, Any]],
+    provider_id: str,
+) -> tuple[dict[str, Any], ...]:
+    target = provider_id.strip().lower()
+    matched: list[dict[str, Any]] = []
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        prov, mid = extract_model_identity(entry)
+        if not mid:
+            continue
+        if prov.lower() == target:
+            matched.append(
+                {
+                    "provider": prov or provider_id,
+                    "id": mid,
+                    "name": str(entry.get("name") or mid),
+                }
+            )
+    return tuple(matched)
+
+
+class OpenCodeHarnessAdapter:
+    """`HarnessAdapter` implementation backed by OpenCode v2 `opencode serve`."""
+
+    def __init__(
+        self,
+        daemon: DaemonPool | SingleDaemonPool | DaemonManager,
+        client: OpenCodeClient,
+        config: ServerConfig,
+        *,
+        opencode_config_path: Path | None = None,
+    ) -> None:
+        self.daemon = daemon
+        self._pool = coerce_daemon_pool(daemon)
+        self.client = client
+        self.config = config
+        self._opencode_config_path = opencode_config_path
+
+    @property
+    def name(self) -> str:
+        return "opencode"
+
+    def _config_path(self) -> Path:
+        return (
+            Path(self._opencode_config_path).expanduser()
+            if self._opencode_config_path is not None
+            else default_opencode_config_path()
+        )
+
+    async def ensure_ready(self, directory: Path | None = None) -> Any:
+        target = directory or self.config.default_directory
+        async with self._pool.acquire(target) as dm:
+            return dm.info()
+
+    async def list_models(
+        self,
+        *,
+        provider: str | None = None,
+        directory: Path | None = None,
+    ) -> list[dict[str, Any]]:
+        entries = await self.client.list_models(directory=directory)
+        if not provider:
+            return entries
+        wanted = provider.strip().lower()
+        return [
+            entry
+            for entry in entries
+            if extract_model_identity(entry)[0].lower() == wanted
+        ]
+
+    async def list_providers(
+        self,
+        *,
+        directory: Path | None = None,
+    ) -> list[ProviderInfo]:
+        by_id: dict[str, ProviderInfo] = {p.id: p for p in WELL_KNOWN_PROVIDERS}
+        raw_integrations: Any = None
+        with contextlib.suppress(Exception):
+            raw_integrations = await self.client._request(
+                "GET",
+                "/api/integration",
+                directory=directory,
+            )
+        items: list[Any] = []
+        if isinstance(raw_integrations, list):
+            items = raw_integrations
+        elif isinstance(raw_integrations, dict):
+            data = raw_integrations.get("data") or raw_integrations.get("integrations")
+            if isinstance(data, list):
+                items = data
+
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "").strip().lower()
+            if not pid:
+                continue
+            name = str(item.get("name") or pid).strip()
+            connections = item.get("connections")
+            connected = bool(connections) if isinstance(connections, list) else bool(item.get("connected"))
+            methods_raw = item.get("methods")
+            methods: list[str] = []
+            if isinstance(methods_raw, list):
+                for m in methods_raw:
+                    if isinstance(m, str):
+                        methods.append(m)
+                    elif isinstance(m, dict) and m.get("id"):
+                        methods.append(str(m["id"]))
+            if not methods:
+                methods = ["key"]
+            by_id[pid] = ProviderInfo(
+                id=pid,
+                name=name,
+                connected=connected,
+                auth_methods=tuple(methods),
+            )
+
+        # Enrich with live model counts per provider when available
+        counts: dict[str, int] = {}
+        with contextlib.suppress(Exception):
+            for entry in await self.client.list_models(directory=directory):
+                prov, mid = extract_model_identity(entry)
+                if prov and mid:
+                    counts[prov.lower()] = counts.get(prov.lower(), 0) + 1
+
+        result: list[ProviderInfo] = []
+        for pid, info in sorted(by_id.items(), key=lambda kv: (not kv[1].connected, kv[0])):
+            cnt = counts.get(pid)
+            result.append(
+                ProviderInfo(
+                    id=info.id,
+                    name=info.name,
+                    connected=info.connected or (cnt is not None and cnt > 0 and pid != "opencode"),
+                    auth_methods=info.auth_methods,
+                    models_count=cnt,
+                )
+            )
+        return result
+
+    async def reload_config(self, *, directory: Path | None = None) -> bool:
+        try:
+            await self.client._request(
+                "POST",
+                "/api/location/reload",
+                directory=directory,
+                retry_on_disconnect=False,
+            )
+            return True
+        except Exception:
+            return False
+
+    async def connect_provider_key(
+        self,
+        provider_id: str,
+        api_key: str,
+        *,
+        label: str | None = None,
+        directory: Path | None = None,
+    ) -> ProviderConnectResult:
+        pid = provider_id.strip().lower()
+        secret = api_key.strip()
+        if not pid or not _PROVIDER_ID_RE.match(pid):
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error="Invalid provider_id (use lowercase letters, digits, '.', '_', or '-').",
+            )
+        if not secret:
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error="API key cannot be empty.",
+            )
+
+        body: dict[str, Any] = {"key": secret, "apiKey": secret}
+        if label and label.strip():
+            body["label"] = label.strip()
+
+        encoded_id = quote(pid, safe="")
+        try:
+            await self.client._request(
+                "POST",
+                f"/api/integration/{encoded_id}/connect/key",
+                directory=directory,
+                json_body=body,
+                retry_on_disconnect=False,
+            )
+        except Exception as exc:
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error=_redact_secret(str(exc), secret),
+            )
+
+        await self.reload_config(directory=directory)
+        models: list[dict[str, Any]] = []
+        with contextlib.suppress(Exception):
+            models = await self.client.list_models(directory=directory)
+
+        added = _normalize_models_for_provider(models, pid)
+        recommended = (
+            {"provider": added[0]["provider"], "id": added[0]["id"]}
+            if added
+            else None
+        )
+        return ProviderConnectResult(
+            ok=True,
+            provider_id=pid,
+            provider_name=label.strip() if label and label.strip() else pid,
+            added_models=added,
+            recommended_default=recommended,
+            ask_set_default=bool(added),
+            message=(
+                f"Connected direct API provider `{pid}` ({len(added)} live model(s) detected)."
+                if added
+                else f"Connected direct API provider `{pid}` in OpenCode."
+            ),
+        )
+
+    async def configure_custom_provider(
+        self,
+        spec: CustomProviderSpec,
+        *,
+        directory: Path | None = None,
+    ) -> ProviderConnectResult:
+        pid = spec.provider_id.strip().lower()
+        secret = spec.api_key.strip()
+        base_url = spec.base_url.strip()
+        model_ids = tuple(m.strip() for m in spec.model_ids if m and m.strip())
+
+        if not pid or not _PROVIDER_ID_RE.match(pid):
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error="Invalid provider_id (use lowercase letters, digits, '.', '_', or '-').",
+            )
+        if not base_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error="base_url must use https:// (or localhost/127.0.0.1 for local model servers).",
+            )
+        if not secret:
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error="API key cannot be empty.",
+            )
+        if not model_ids:
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error="Provide at least one model ID.",
+            )
+
+        config_path = self._config_path()
+        config_data: dict[str, Any] = {}
+        if config_path.exists():
+            try:
+                raw_text = config_path.read_text(encoding="utf-8-sig")
+                if raw_text.strip():
+                    loaded = json.loads(_strip_jsonc_comments(raw_text))
+                    if not isinstance(loaded, dict):
+                        raise ValueError("OpenCode config root must be a JSON object.")
+                    config_data = loaded
+            except Exception as exc:
+                return ProviderConnectResult(
+                    ok=False,
+                    provider_id=pid,
+                    error=_redact_secret(f"Failed reading {config_path}: {exc}", secret),
+                )
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = config_path.with_name(f"{config_path.name}.backup-{stamp}")
+            with contextlib.suppress(OSError):
+                shutil.copy2(config_path, backup)
+
+        providers_obj = config_data.get("provider") or config_data.get("providers")
+        if not isinstance(providers_obj, dict):
+            providers_obj = {}
+        providers_key = "provider" if "provider" in config_data else "providers"
+        providers_obj[pid] = {
+            "npm": spec.package,
+            "name": spec.name.strip() or pid,
+            "options": {
+                "baseURL": base_url,
+                "apiKey": secret,
+            },
+            "models": {mid: {"name": mid} for mid in model_ids},
+        }
+        config_data[providers_key] = providers_obj
+
+        try:
+            _atomic_write_json(config_path, config_data)
+        except Exception as exc:
+            return ProviderConnectResult(
+                ok=False,
+                provider_id=pid,
+                error=_redact_secret(f"Failed writing {config_path}: {exc}", secret),
+            )
+
+        await self.reload_config(directory=directory)
+        live_models: list[dict[str, Any]] = []
+        with contextlib.suppress(Exception):
+            live_models = await self.client.list_models(directory=directory)
+
+        added = _normalize_models_for_provider(live_models, pid)
+        if not added:
+            added = tuple({"provider": pid, "id": mid, "name": mid} for mid in model_ids)
+        recommended = {"provider": added[0]["provider"], "id": added[0]["id"]}
+        return ProviderConnectResult(
+            ok=True,
+            provider_id=pid,
+            provider_name=spec.name.strip() or pid,
+            added_models=added,
+            recommended_default=recommended,
+            ask_set_default=True,
+            message=f"Configured custom direct API provider `{pid}` in {config_path} ({len(added)} model(s)).",
+        )
+
+    async def verify_cli_providers(
+        self,
+        *,
+        provider_id: str | None = None,
+        directory: Path | None = None,
+    ) -> ProviderConnectResult:
+        """Reload OpenCode config and inspect live models after a CLI `opencode auth login`."""
+        await self.reload_config(directory=directory)
+        models = await self.client.list_models(directory=directory)
+        if provider_id and provider_id.strip():
+            pid = provider_id.strip().lower()
+            matched = _normalize_models_for_provider(models, pid)
+        else:
+            matched = tuple(
+                {
+                    "provider": extract_model_identity(m)[0],
+                    "id": extract_model_identity(m)[1],
+                    "name": str(m.get("name") or extract_model_identity(m)[1]),
+                }
+                for m in models
+                if isinstance(m, dict)
+                and extract_model_identity(m)[1]
+                and extract_model_identity(m)[0].lower() != "opencode"
+            )
+            pid = matched[0]["provider"] if matched else ""
+        recommended = (
+            {"provider": matched[0]["provider"], "id": matched[0]["id"]}
+            if matched
+            else None
+        )
+        return ProviderConnectResult(
+            ok=bool(matched),
+            provider_id=pid,
+            provider_name=pid,
+            added_models=matched,
+            recommended_default=recommended,
+            ask_set_default=bool(matched),
+            message=(
+                f"Verified {len(matched)} live direct-API model(s) in OpenCode."
+                if matched
+                else "No new direct-API provider models were detected yet in OpenCode."
+            ),
+            error=None if matched else "No matching provider models found in OpenCode.",
+        )
+
+    def daemon_status(self, directory: Path | None = None) -> list[Any]:
+        return list(self._pool.info_all())
+
+    async def restart(self, directory: Path | None = None) -> Any:
+        target = directory or self.config.default_directory
+        return await self._pool.restart(target)
+
+    async def abort_session(
+        self,
+        session_id: str,
+        *,
+        directory: Path | None = None,
+    ) -> bool:
+        try:
+            await self.client.abort_session(session_id, directory=directory)
+            return True
+        except OpenCodeHTTPError:
+            return False
+
+    async def close(self) -> None:
+        await self.client.close()
+
+    async def stop_all(self) -> None:
+        await self._pool.stop_all()
+
+
+__all__ = [
+    "OpenCodeHarnessAdapter",
+    "WELL_KNOWN_PROVIDERS",
+    "default_opencode_config_path",
+]

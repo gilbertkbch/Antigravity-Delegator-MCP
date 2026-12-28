@@ -38,6 +38,8 @@ DELEGATION_TOOLS = {
     "delegate_build",
     "delegate_discover",
     "opencode_list_models",
+    "opencode_model_settings",
+    "opencode_manage_provider",
     "opencode_reply_interaction",
     "opencode_worktree_control",
     "delegate_spawn",
@@ -71,6 +73,26 @@ EXPECTED_TOOL_META: dict[str, dict[str, Any]] = {
         "title": "List OpenCode Models",
         "description": "Enumerate available OpenCode models and providers from the running daemon.",
         "annotations": (True, False, True, False),
+    },
+    "opencode_model_settings": {
+        "title": "Customize Default & Top-3 Fallback Models",
+        "description": (
+            "Read (`action='get'`), update (`action='set'`), or reset (`action='reset'`) the "
+            "persisted default delegation model and top-3 fallback alternatives shown in `ask_question` "
+            "on rate-limit/model errors. Hot-reloads immediately with no restart required."
+        ),
+        "annotations": (False, False, True, False),
+    },
+    "opencode_manage_provider": {
+        "title": "Onboard Direct API Providers in OpenCode Harness",
+        "description": (
+            "List providers (`action='list'`), launch an ephemeral local-only `127.0.0.1` masked web form "
+            "(`action='open_portal'`) so API keys go directly to OpenCode without entering chat, import "
+            "from a local env var (`action='import_env'`), or verify keys added via OpenCode CLI "
+            "(`action='verify_cli'`). When `ask_set_default` is true, immediately ask the user via "
+            "`ask_question` whether to set the newly connected model as default."
+        ),
+        "annotations": (False, False, False, True),
     },
     "opencode_reply_interaction": {
         "title": "Reply to OpenCode Interaction and Resume Turn",
@@ -219,6 +241,8 @@ async def test_create_server_defaults_enabled_and_has_expected_tool_order(tmp_pa
         "delegate_status",
         "delegate_await",
         "delegate_abort",
+        "opencode_model_settings",
+        "opencode_manage_provider",
     ]
 
 

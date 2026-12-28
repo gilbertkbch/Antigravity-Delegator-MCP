@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install and register the AGY OpenCode Delegation MCP server.
+"""Install and register the Antigravity-Delegator-MCP server.
 
 This script uses only the Python standard library. The setup.ps1 and setup.sh
 launchers locate a compatible Python interpreter before invoking it.
@@ -307,6 +307,65 @@ def _runner_failure_detail(result: object, limit: int = 600) -> str:
     return stderr or stdout
 
 
+def _ensure_repo_src_on_path() -> None:
+    src_dir = str(REPO_ROOT / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+
+
+def default_settings_file() -> Path:
+    return Path.home() / ".gemini" / "config" / "antigravity-delegation-mcp-settings.json"
+
+
+def default_managed_opencode_dir() -> Path:
+    return Path.home() / ".gemini" / "runtime" / PLUGIN_NAME / "opencode"
+
+
+def _persist_opencode_location(
+    settings_file: Path,
+    *,
+    binary_path: str,
+    managed: bool,
+    version: str | None,
+) -> None:
+    """Persist detected/installed OpenCode path in the settings file without losing model prefs."""
+    _ensure_repo_src_on_path()
+    from agy_opencode_mcp.settings import save_opencode_location
+
+    save_opencode_location(
+        binary_path,
+        managed=managed,
+        version=version,
+        settings_file=settings_file,
+    )
+
+
+def _detect_existing_opencode_for_setup(
+    *,
+    opencode_bin: str | None,
+    settings_file: Path,
+    managed_opencode_dir: Path,
+) -> tuple[str, bool] | None:
+    """Detect any already-installed OpenCode binary (explicit, stored, managed, or PATH)."""
+    _ensure_repo_src_on_path()
+    from agy_opencode_mcp.harness.runtime import (
+        detect_existing_opencode,
+        is_path_inside_managed_dir,
+    )
+
+    if opencode_bin is not None:
+        cleaned = str(opencode_bin).strip()
+        if not cleaned:
+            return None
+        return cleaned, is_path_inside_managed_dir(cleaned, managed_opencode_dir)
+
+    return detect_existing_opencode(
+        configured=None,
+        settings_file=settings_file,
+        managed_dir=managed_opencode_dir,
+    )
+
+
 def ensure_opencode(
     *,
     supported_version: str | None = None,
@@ -318,12 +377,18 @@ def ensure_opencode(
     npm_bin: str | None = None,
     prompt_fn: Callable[[str], bool] | None = None,
     run_fn: Callable[..., object] | None = None,
+    managed_opencode_dir: Path | None = None,
+    settings_file: Path | None = None,
+    install_managed_fn: Callable[..., object] | None = None,
+    patcher_fn: Callable[..., object] | None = None,
 ) -> str:
-    """Check, install, or permission-gated upgrade OpenCode CLI.
+    """Detect existing OpenCode, install managed binary ONLY if missing, store location,
+    and run the patcher check/upgrade on first installation.
 
-    Never raises for a missing binary, detection failure, or declined
+    Never raises for a missing binary, network failure, detection failure, or declined
     permission; returns an actionable warning/status message instead.
     """
+    del install_prerequisites, npm_bin  # Managed pure-Python installer needs no npm/prereq flag.
     if skip:
         return "Skipped OpenCode CLI check/install/upgrade (--skip-opencode)."
 
@@ -334,57 +399,93 @@ def ensure_opencode(
         supported = DEFAULT_SUPPORTED_OPENCODE_VERSION
     target_label = f"v{supported}"
 
-    resolved_npm = str(npm_bin).strip() if npm_bin is not None else ""
-    if not resolved_npm:
-        resolved_npm = shutil.which("npm") or "npm"
-    install_cmd = [resolved_npm, "install", "-g", f"@opencode/cli@{supported}"]
-    install_cmd_text = " ".join(install_cmd)
+    resolved_managed_dir = (
+        Path(managed_opencode_dir).expanduser()
+        if managed_opencode_dir is not None
+        else default_managed_opencode_dir()
+    )
+    resolved_settings_file = (
+        Path(settings_file).expanduser()
+        if settings_file is not None
+        else default_settings_file()
+    )
     manual_upgrade = f"opencode upgrade {supported}"
 
-    if opencode_bin is None:
-        resolved_opencode = shutil.which("opencode")
-    else:
-        resolved_opencode = str(opencode_bin).strip() or None
+    detected_info = _detect_existing_opencode_for_setup(
+        opencode_bin=opencode_bin,
+        settings_file=resolved_settings_file,
+        managed_opencode_dir=resolved_managed_dir,
+    )
 
-    if not resolved_opencode:
-        if not install_prerequisites:
-            return (
-                f"Warning: OpenCode CLI is not installed. Install supported "
-                f"{target_label} with: {install_cmd_text}"
-            )
+    # Case A: No OpenCode detected anywhere on the computer -> install managed binary
+    # ONLY for the latest supported version into ~/.gemini/runtime/antigravity-delegation-mcp/opencode/
+    if detected_info is None:
         if dry_run:
-            return f"Would install OpenCode CLI {target_label}: {install_cmd_text}"
-        if not yes:
-            prompt = (
-                f"OpenCode CLI is missing. Install supported {target_label} with "
-                f"'{install_cmd_text}' now?"
+            return (
+                f"No OpenCode CLI detected. Would install managed OpenCode {target_label} "
+                f"into {resolved_managed_dir}."
             )
-            if not _ask_permission(prompt_fn, prompt):
-                return (
-                    f"Warning: OpenCode CLI installation was not approved. Install "
-                    f"supported {target_label} manually with: {install_cmd_text}"
-                )
+        _ensure_repo_src_on_path()
+        from agy_opencode_mcp.harness.runtime import install_managed_opencode
+
+        installer = install_managed_fn or install_managed_opencode
         try:
-            result = _invoke_runner(run_fn, install_cmd)
+            runtime_info = installer(
+                version=supported,
+                install_dir=resolved_managed_dir,
+            )
         except Exception as exc:
             return (
-                f"Warning: OpenCode CLI installation failed: {exc}. Install "
-                f"supported {target_label} manually with: {install_cmd_text}"
+                f"Warning: Managed OpenCode {target_label} installation into "
+                f"{resolved_managed_dir} failed: {exc}. You can retry setup later or "
+                f"install OpenCode {target_label} manually."
             )
-        if _runner_returncode(result) != 0:
-            detail = _runner_failure_detail(result)
-            suffix = f": {detail}" if detail else ""
-            return (
-                f"Warning: OpenCode CLI installation failed{suffix}. Install "
-                f"supported {target_label} manually with: {install_cmd_text}"
+        binary_path = str(getattr(runtime_info, "binary_path", runtime_info))
+        installed_ver = getattr(runtime_info, "version", supported) or supported
+        try:
+            _persist_opencode_location(
+                resolved_settings_file,
+                binary_path=binary_path,
+                managed=True,
+                version=str(installed_ver),
             )
-        return f"Installed OpenCode CLI {target_label}."
+        except Exception:
+            pass
+        return (
+            f"Installed managed OpenCode CLI v{installed_ver} into {resolved_managed_dir} "
+            f"(stored location in {resolved_settings_file})."
+        )
+
+    # Case B: OpenCode is ALREADY installed -> DO NOT install a duplicate copy.
+    # Store its location for the patcher and run the patcher check on first install.
+    resolved_opencode, is_managed = detected_info
 
     def _detection_error() -> str:
         return (
             "Warning: there was an error detecting the OpenCode version; reinstall "
-            f"OpenCode {target_label} (for example: {manual_upgrade} or "
-            f"{install_cmd_text})."
+            f"OpenCode {target_label} (for example: {manual_upgrade})."
+        )
+
+    if not dry_run:
+        try:
+            _persist_opencode_location(
+                resolved_settings_file,
+                binary_path=resolved_opencode,
+                managed=is_managed,
+                version=None,
+            )
+        except Exception:
+            pass
+
+    if patcher_fn is not None:
+        return str(
+            patcher_fn(
+                opencode_bin=resolved_opencode,
+                supported_version=supported,
+                is_managed=is_managed,
+                yes=yes,
+                dry_run=dry_run,
+            )
         )
 
     try:
@@ -401,32 +502,69 @@ def ensure_opencode(
     if detected is None:
         return _detection_error()
 
+    if not dry_run:
+        try:
+            _persist_opencode_location(
+                resolved_settings_file,
+                binary_path=resolved_opencode,
+                managed=is_managed,
+                version=detected,
+            )
+        except Exception:
+            pass
+
     detected_key = _version_sort_key(detected)
     supported_key = _version_sort_key(supported)
     if detected_key is None or supported_key is None:
         return _detection_error()
     if not detected_key < supported_key:
         return (
-            f"OpenCode v{detected} meets the supported version {target_label}; "
-            "no action needed."
+            f"OpenCode v{detected} at {resolved_opencode} meets the supported version "
+            f"{target_label}; no action needed (patcher check: up to date; location stored)."
         )
 
     upgrade_cmd = [resolved_opencode, "upgrade", supported]
     if dry_run:
         return (
-            f"Would upgrade OpenCode from v{detected} to {target_label}: "
-            f"{manual_upgrade}"
+            f"Patcher check: OpenCode v{detected} is unsupported (older than {target_label}). "
+            f"Would upgrade OpenCode from v{detected} to {target_label}: {manual_upgrade}"
         )
     if not yes:
         prompt = (
-            f"OpenCode v{detected} is unsupported; the supported version is "
-            f"{target_label}. Upgrade now with '{' '.join(upgrade_cmd)}'?"
+            f"Patcher check: OpenCode v{detected} is unsupported; the supported version is "
+            f"{target_label}. Upgrade now?"
         )
         if not _ask_permission(prompt_fn, prompt):
             return (
                 f"Warning: OpenCode v{detected} is unsupported (supported version: "
-                f"{target_label}). Upgrade manually with: {manual_upgrade}"
+                f"{target_label}). Upgrade manually with: {manual_upgrade} "
+                f"(or run patch.ps1 / patch.sh)."
             )
+
+    if is_managed and run_fn is None:
+        _ensure_repo_src_on_path()
+        from agy_opencode_mcp.harness.runtime import install_managed_opencode
+
+        installer = install_managed_fn or install_managed_opencode
+        try:
+            runtime_info = installer(
+                version=supported,
+                install_dir=resolved_managed_dir,
+            )
+            new_path = str(getattr(runtime_info, "binary_path", resolved_opencode))
+            _persist_opencode_location(
+                resolved_settings_file,
+                binary_path=new_path,
+                managed=True,
+                version=supported,
+            )
+            return f"Upgraded managed OpenCode from v{detected} to {target_label}."
+        except Exception as exc:
+            return (
+                f"Warning: Managed OpenCode upgrade to {target_label} failed: {exc}. "
+                f"Run patch.ps1 / patch.sh to retry."
+            )
+
     try:
         result = _invoke_runner(run_fn, upgrade_cmd)
     except Exception as exc:
@@ -441,6 +579,15 @@ def ensure_opencode(
             f"Warning: OpenCode upgrade to {target_label} failed{suffix}. Upgrade "
             f"manually with: {manual_upgrade}"
         )
+    try:
+        _persist_opencode_location(
+            resolved_settings_file,
+            binary_path=resolved_opencode,
+            managed=is_managed,
+            version=supported,
+        )
+    except Exception:
+        pass
     return f"Upgraded OpenCode from v{detected} to {target_label}."
 
 
@@ -624,6 +771,8 @@ def install_plugin(
             source / "plugin.json",
             source / "rules" / "AGENTS.md",
             source / "skills" / "opencode-delegator-off" / "SKILL.md",
+            source / "skills" / "opencode-add-api" / "SKILL.md",
+            source / "skills" / "opencode-models" / "SKILL.md",
             source / "agents" / "opencode-worker.md",
         ),
         force=force,
@@ -824,6 +973,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config-path", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--plugin-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--skill-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--settings-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--managed-opencode-dir", type=Path, help=argparse.SUPPRESS)
     return parser
 
 
@@ -843,12 +994,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             recreate=args.recreate_venv,
             dry_run=args.dry_run,
         )
+        settings_file = (
+            args.settings_file
+            or default_settings_file()
+        ).expanduser()
+        managed_opencode_dir = (
+            args.managed_opencode_dir
+            or default_managed_opencode_dir()
+        ).expanduser()
         print(
             ensure_opencode(
                 install_prerequisites=args.install_prerequisites,
                 yes=args.yes,
                 dry_run=args.dry_run,
                 skip=args.skip_opencode,
+                managed_opencode_dir=managed_opencode_dir,
+                settings_file=settings_file,
             )
         )
         config_path = (
@@ -904,7 +1065,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Restart Antigravity to load the MCP server, companion plugin, and standalone skill.")
     print(
         f"Supported OpenCode version: v{get_supported_opencode_version()}. "
-        "OpenCode provider authentication remains a separate prerequisite."
+        "Use /opencode-add-api (or `agy-opencode api add`) to connect a direct API provider, "
+        "and /opencode-models (or `agy-opencode config`) to customize default and fallback models."
     )
     return 0
 

@@ -480,97 +480,103 @@ def test_ensure_opencode_skip_does_nothing() -> None:
     assert calls == []
 
 
-def test_ensure_opencode_missing_binary_warns_with_pinned_install_command(
-    monkeypatch: pytest.MonkeyPatch,
+def test_ensure_opencode_missing_binary_installs_managed_binary_and_stores_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
-    prompts: list[str] = []
-    runner, calls = _fake_runner()
+    monkeypatch.setattr(setup, "_detect_existing_opencode_for_setup", lambda **kw: None)
+    managed_dir = tmp_path / "runtime" / "antigravity-delegation-mcp" / "opencode"
+    settings_file = tmp_path / "antigravity-delegation-mcp-settings.json"
+    installed_calls: list[tuple[str, Path]] = []
+
+    def fake_installer(*, version: str, install_dir: Path) -> object:
+        installed_calls.append((version, install_dir))
+        bin_path = install_dir / "bin" / "opencode.exe"
+        bin_path.parent.mkdir(parents=True, exist_ok=True)
+        bin_path.write_bytes(b"fake-bin")
+        return type("Info", (), {"binary_path": str(bin_path), "version": version})()
+
     result = setup.ensure_opencode(
-        install_prerequisites=False,
-        prompt_fn=lambda message: prompts.append(message) or True,
-        run_fn=runner,
+        supported_version="2.6.7",
+        managed_opencode_dir=managed_dir,
+        settings_file=settings_file,
+        install_managed_fn=fake_installer,
     )
-    assert "npm install -g @opencode/cli@2.6.7" in result
-    assert prompts == []
-    assert calls == []
+    assert installed_calls == [("2.6.7", managed_dir)]
+    assert "Installed managed OpenCode CLI v2.6.7" in result
+    stored = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert stored["opencode_location"]["managed"] is True
+    assert stored["opencode_location"]["version"] == "2.6.7"
+    assert stored["opencode_location"]["path"].endswith("opencode.exe")
 
 
-def test_ensure_opencode_missing_binary_install_requires_permission(
-    monkeypatch: pytest.MonkeyPatch,
+def test_ensure_opencode_missing_binary_dry_run_makes_no_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
-    prompts: list[str] = []
-    runner, calls = _fake_runner()
-    declined = setup.ensure_opencode(
-        install_prerequisites=True,
-        prompt_fn=lambda message: prompts.append(message) or False,
-        run_fn=runner,
-    )
-    assert prompts and "npm install -g @opencode/cli@2.6.7" in prompts[0]
-    assert calls == []
-    assert "npm install -g @opencode/cli@2.6.7" in declined
-
-    prompts.clear()
-    runner, calls = _fake_runner()
-    approved = setup.ensure_opencode(
-        install_prerequisites=True,
-        prompt_fn=lambda message: prompts.append(message) or True,
-        run_fn=runner,
-    )
-    assert prompts
-    assert [cmd for cmd, _ in calls] == [["npm", "install", "-g", "@opencode/cli@2.6.7"]]
-    assert all(kwargs["shell"] is False for _, kwargs in calls)
-    assert "Installed OpenCode CLI v2.6.7" in approved
-
-
-def test_ensure_opencode_missing_binary_yes_and_dry_run_and_custom_npm(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
-    prompts: list[str] = []
-    runner, calls = _fake_runner()
-    installed = setup.ensure_opencode(
-        install_prerequisites=True,
-        yes=True,
-        supported_version="v2.8.0",
-        npm_bin="custom-npm",
-        prompt_fn=lambda message: prompts.append(message) or False,
-        run_fn=runner,
-    )
-    assert prompts == []
-    assert [cmd for cmd, _ in calls] == [
-        ["custom-npm", "install", "-g", "@opencode/cli@2.8.0"]
-    ]
-    assert "v2.8.0" in installed
-
-    prompts.clear()
-    runner, calls = _fake_runner()
+    monkeypatch.setattr(setup, "_detect_existing_opencode_for_setup", lambda **kw: None)
+    managed_dir = tmp_path / "runtime" / "antigravity-delegation-mcp" / "opencode"
+    settings_file = tmp_path / "antigravity-delegation-mcp-settings.json"
+    called: list[bool] = []
     preview = setup.ensure_opencode(
-        install_prerequisites=True,
+        supported_version="v2.8.0",
         dry_run=True,
-        prompt_fn=lambda message: prompts.append(message) or True,
-        run_fn=runner,
+        managed_opencode_dir=managed_dir,
+        settings_file=settings_file,
+        install_managed_fn=lambda **kw: called.append(True),
     )
-    assert prompts == []
-    assert calls == []
-    assert "Would install" in preview
-    assert "npm install -g @opencode/cli@2.6.7" in preview
+    assert called == []
+    assert not managed_dir.exists()
+    assert not settings_file.exists()
+    assert "Would install managed OpenCode v2.8.0" in preview
 
 
 def test_ensure_opencode_missing_binary_install_failure_warns(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
-    runner, calls = _fake_runner(other_returncode=1, other_stderr="npm boom")
+    monkeypatch.setattr(setup, "_detect_existing_opencode_for_setup", lambda **kw: None)
+    managed_dir = tmp_path / "runtime" / "antigravity-delegation-mcp" / "opencode"
+    settings_file = tmp_path / "antigravity-delegation-mcp-settings.json"
+
+    def broken_installer(**kwargs: object) -> object:
+        raise RuntimeError("network offline")
+
     result = setup.ensure_opencode(
-        install_prerequisites=True,
-        yes=True,
-        run_fn=runner,
+        supported_version="2.6.7",
+        managed_opencode_dir=managed_dir,
+        settings_file=settings_file,
+        install_managed_fn=broken_installer,
     )
-    assert calls
     assert "failed" in result.lower()
-    assert "npm install -g @opencode/cli@2.6.7" in result
+    assert "network offline" in result
+    assert not settings_file.exists()
+
+
+def test_ensure_opencode_existing_binary_skips_managed_install_and_stores_location(
+    tmp_path: Path,
+) -> None:
+    external_bin = tmp_path / "custom" / "opencode.exe"
+    external_bin.parent.mkdir(parents=True)
+    external_bin.write_bytes(b"external")
+    settings_file = tmp_path / "antigravity-delegation-mcp-settings.json"
+    managed_dir = tmp_path / "runtime" / "antigravity-delegation-mcp" / "opencode"
+    managed_install_called: list[bool] = []
+    runner, calls = _fake_runner(version_stdout="opencode v2.6.7\n")
+
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        opencode_bin=str(external_bin),
+        managed_opencode_dir=managed_dir,
+        settings_file=settings_file,
+        run_fn=runner,
+        install_managed_fn=lambda **kw: managed_install_called.append(True),
+    )
+    assert managed_install_called == []
+    assert not managed_dir.exists()
+    assert len(calls) == 1
+    assert "no action needed" in result.lower()
+    stored = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert stored["opencode_location"]["managed"] is False
+    assert stored["opencode_location"]["version"] == "2.6.7"
+    assert Path(stored["opencode_location"]["path"]) == external_bin
 
 
 @pytest.mark.parametrize("installed", ["2.6.7", "v2.6.7", "2.7.0", "3.0.0"])
@@ -780,26 +786,29 @@ def test_ensure_opencode_upgrade_failure_strips_ansi_spinner_and_keeps_tail_erro
     assert "opencode upgrade 2.6.7" in result
 
 
-def test_ensure_opencode_npm_install_failure_strips_ansi_spinner_noise(
-    monkeypatch: pytest.MonkeyPatch,
+def test_ensure_opencode_first_install_runs_patcher_hook_when_existing_detected(
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
-    spinner = "".join(
-        f"\x1b[?25l\x1b[999D\x1b[J\x1b[35mo Installing... {i}\x1b[0m\r"
-        for i in range(30)
-    )
-    stderr = spinner + "\n\x1b[31mnpm ERR! code EACCES\x1b[0m\n"
-    runner, calls = _fake_runner(other_returncode=1, other_stderr=stderr)
+    existing = tmp_path / "opencode.exe"
+    existing.write_bytes(b"bin")
+    settings_file = tmp_path / "settings.json"
+    patcher_calls: list[dict[str, object]] = []
+
+    def fake_patcher(**kwargs: object) -> str:
+        patcher_calls.append(kwargs)
+        return "Patcher verified OpenCode."
+
     result = setup.ensure_opencode(
-        install_prerequisites=True,
+        supported_version="2.6.7",
+        opencode_bin=str(existing),
+        settings_file=settings_file,
+        patcher_fn=fake_patcher,
         yes=True,
-        run_fn=runner,
     )
-    assert calls and calls[0][0] == ["npm", "install", "-g", "@opencode/cli@2.6.7"]
-    assert "npm ERR! code EACCES" in result
-    assert "\x1b" not in result
-    assert "\r" not in result
-    assert "Installing" not in result
+    assert result == "Patcher verified OpenCode."
+    assert len(patcher_calls) == 1
+    assert patcher_calls[0]["opencode_bin"] == str(existing)
+    assert patcher_calls[0]["supported_version"] == "2.6.7"
 
 
 def test_main_wires_skip_opencode_and_yes_flags(
@@ -841,6 +850,10 @@ def test_main_wires_skip_opencode_and_yes_flags(
             str(tmp_path / "plugin"),
             "--skill-dir",
             str(tmp_path / "skill"),
+            "--settings-file",
+            str(tmp_path / "settings.json"),
+            "--managed-opencode-dir",
+            str(tmp_path / "managed-opencode"),
         ]
     )
     assert result == 0
@@ -849,5 +862,7 @@ def test_main_wires_skip_opencode_and_yes_flags(
         "yes": True,
         "dry_run": True,
         "skip": True,
+        "settings_file": tmp_path / "settings.json",
+        "managed_opencode_dir": tmp_path / "managed-opencode",
     }
 
