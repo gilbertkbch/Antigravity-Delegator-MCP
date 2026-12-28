@@ -747,6 +747,61 @@ def test_ensure_opencode_detection_exception_and_upgrade_failure_warn() -> None:
     assert "opencode upgrade 2.6.7" in result
 
 
+def test_ensure_opencode_upgrade_failure_strips_ansi_spinner_and_keeps_tail_error() -> None:
+    spinner = "".join(
+        f"\x1b[?25l\x1b[999D\x1b[J\x1b[35m• Upgrading... {i}\x1b[0m\r"
+        for i in range(40)
+    )
+    long_prefix = "\n".join(f"fetching package {i} " + "z" * 20 for i in range(40))
+    stderr = (
+        spinner
+        + "\n"
+        + long_prefix
+        + "\n\x1b[31mError: EPERM: operation not permitted\x1b[0m\n"
+    )
+    runner, calls = _fake_runner(
+        version_stdout="opencode v2.5.0\n",
+        other_returncode=1,
+        other_stderr=stderr,
+    )
+    result = setup.ensure_opencode(
+        supported_version="2.6.7",
+        yes=True,
+        opencode_bin="opencode",
+        run_fn=runner,
+    )
+    assert calls[-1][0] == ["opencode", "upgrade", "2.6.7"]
+    assert "failed" in result.lower()
+    assert "Error: EPERM: operation not permitted" in result
+    assert "\x1b" not in result
+    assert "\r" not in result
+    assert "Upgrading" not in result
+    assert "…" in result
+    assert "opencode upgrade 2.6.7" in result
+
+
+def test_ensure_opencode_npm_install_failure_strips_ansi_spinner_noise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(setup.shutil, "which", lambda name: None)
+    spinner = "".join(
+        f"\x1b[?25l\x1b[999D\x1b[J\x1b[35mo Installing... {i}\x1b[0m\r"
+        for i in range(30)
+    )
+    stderr = spinner + "\n\x1b[31mnpm ERR! code EACCES\x1b[0m\n"
+    runner, calls = _fake_runner(other_returncode=1, other_stderr=stderr)
+    result = setup.ensure_opencode(
+        install_prerequisites=True,
+        yes=True,
+        run_fn=runner,
+    )
+    assert calls and calls[0][0] == ["npm", "install", "-g", "@opencode/cli@2.6.7"]
+    assert "npm ERR! code EACCES" in result
+    assert "\x1b" not in result
+    assert "\r" not in result
+    assert "Installing" not in result
+
+
 def test_main_wires_skip_opencode_and_yes_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

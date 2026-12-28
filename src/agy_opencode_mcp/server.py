@@ -55,6 +55,7 @@ from .patcher.service import (
 )
 from .state import (
     cleanup_dead_owner_daemons,
+    legacy_runtime_dirs,
     read_delegator_enabled,
     state_file_signature,
 )
@@ -280,15 +281,20 @@ def _build_patcher(
     drain_callback: Callable[[], Any] | None = None,
     timeout: float = 10.0,
 ) -> Any:
+    runtime_dirs: list[Path] = []
+    for candidate in (config.runtime_dir, *legacy_runtime_dirs()):
+        path = Path(candidate)
+        if path not in runtime_dirs:
+            runtime_dirs.append(path)
     kwargs: dict[str, Any] = {
         "repo": config.mcp_github_repo,
         "opencode_bin": config.opencode_bin,
         "supported_opencode_version": config.supported_opencode_version,
         "timeout": timeout,
+        "runtime_dirs": tuple(runtime_dirs),
     }
     if drain_callback is not None:
         kwargs["drain_callback"] = drain_callback
-        kwargs["runtime_dirs"] = (config.runtime_dir,)
     return create_default_patcher(**kwargs)
 
 

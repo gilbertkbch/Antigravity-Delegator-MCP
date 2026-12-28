@@ -246,6 +246,67 @@ def _runner_text(result: object, attribute: str) -> str:
     return str(value)
 
 
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b[@-Z\\-_]"
+)
+_SPINNER_FRAME_RE = re.compile(
+    r"^[•·oO0*\-]\s*"
+    r"(?:upgrading|downloading|installing|fetching|resolving|loading|working|starting|checking)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_ansi(text: object) -> str:
+    """Remove ANSI CSI/OSC escape sequences and stray ESC control bytes."""
+    if not text:
+        return ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    cleaned = _ANSI_ESCAPE_RE.sub("", str(text))
+    return cleaned.replace("\x1b", "")
+
+
+def _is_spinner_only(text: str) -> bool:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return bool(lines) and all(_SPINNER_FRAME_RE.match(line) for line in lines)
+
+
+def _sanitize_failure_output(text: object, limit: int = 600) -> str:
+    """Strip ANSI/spinner noise, collapse redraw frames, and keep the output tail."""
+    if not text:
+        return ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    cleaned = _strip_ansi(str(text))
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n").replace("\x08", "")
+    lines: list[tuple[str, bool]] = []
+    for raw_line in cleaned.split("\n"):
+        line = raw_line.strip()
+        if not line or (lines and lines[-1][0] == line):
+            continue
+        lines.append((line, bool(_SPINNER_FRAME_RE.match(line))))
+    meaningful = [line for line, is_spinner in lines if not is_spinner]
+    if meaningful:
+        result = "\n".join(meaningful)
+    else:
+        result = lines[-1][0] if lines else ""
+    if limit > 0 and len(result) > limit:
+        return "…" + result[-limit:]
+    return result
+
+
+def _runner_failure_detail(result: object, limit: int = 600) -> str:
+    stderr = _sanitize_failure_output(_runner_text(result, "stderr"), limit=limit)
+    stdout = _sanitize_failure_output(_runner_text(result, "stdout"), limit=limit)
+    if stderr and not _is_spinner_only(stderr):
+        return stderr
+    if stdout and not _is_spinner_only(stdout):
+        return stdout
+    return stderr or stdout
+
+
 def ensure_opencode(
     *,
     supported_version: str | None = None,
@@ -311,10 +372,7 @@ def ensure_opencode(
                 f"supported {target_label} manually with: {install_cmd_text}"
             )
         if _runner_returncode(result) != 0:
-            detail = (
-                _runner_text(result, "stderr").strip()
-                or _runner_text(result, "stdout").strip()
-            )
+            detail = _runner_failure_detail(result)
             suffix = f": {detail}" if detail else ""
             return (
                 f"Warning: OpenCode CLI installation failed{suffix}. Install "
@@ -377,10 +435,7 @@ def ensure_opencode(
             f"manually with: {manual_upgrade}"
         )
     if _runner_returncode(result) != 0:
-        detail = (
-            _runner_text(result, "stderr").strip()
-            or _runner_text(result, "stdout").strip()
-        )
+        detail = _runner_failure_detail(result)
         suffix = f": {detail}" if detail else ""
         return (
             f"Warning: OpenCode upgrade to {target_label} failed{suffix}. Upgrade "

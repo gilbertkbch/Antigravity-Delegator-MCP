@@ -86,13 +86,86 @@ def _notify(
         pass
 
 
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b[@-Z\\-_]"
+)
+_SPINNER_FRAME_RE = re.compile(
+    r"^[•·oO0*\-]\s*"
+    r"(?:upgrading|downloading|installing|fetching|resolving|loading|working|starting|checking)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_ansi(text: Any) -> str:
+    """Remove ANSI CSI/OSC escape sequences and stray ESC control bytes."""
+    if not text:
+        return ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    cleaned = _ANSI_ESCAPE_RE.sub("", str(text))
+    return cleaned.replace("\x1b", "")
+
+
+def _is_spinner_only(text: str) -> bool:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return bool(lines) and all(_SPINNER_FRAME_RE.match(line) for line in lines)
+
+
+def _sanitize_proc_output(text: Any) -> str:
+    """Strip ANSI/spinner noise, collapse redraw frames, and keep meaningful lines."""
+    if not text:
+        return ""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    cleaned = _strip_ansi(str(text))
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n").replace("\x08", "")
+    lines: list[tuple[str, bool]] = []
+    for raw_line in cleaned.split("\n"):
+        line = raw_line.strip()
+        if not line or (lines and lines[-1][0] == line):
+            continue
+        lines.append((line, bool(_SPINNER_FRAME_RE.match(line))))
+    meaningful = [line for line, is_spinner in lines if not is_spinner]
+    if meaningful:
+        sanitized = "\n".join(meaningful)
+    else:
+        sanitized = lines[-1][0] if lines else ""
+    return sanitized
+
+
 def _proc_output(result: Any, limit: int = 600) -> str:
     stdout = getattr(result, "stdout", "") or ""
     stderr = getattr(result, "stderr", "") or ""
-    text = stderr.strip() or stdout.strip()
-    if len(text) > limit:
-        return text[:limit] + "…"
+    clean_stderr = _sanitize_proc_output(stderr)
+    clean_stdout = _sanitize_proc_output(stdout)
+    if clean_stderr and not _is_spinner_only(clean_stderr):
+        text = clean_stderr
+    elif clean_stdout and not _is_spinner_only(clean_stdout):
+        text = clean_stdout
+    else:
+        text = clean_stderr or clean_stdout
+    if limit > 0 and len(text) > limit:
+        return "…" + text[-limit:]
     return text
+
+
+def _opencode_lock_hint(output: str) -> str:
+    lowered = output.lower()
+    lock_markers = (
+        "ebusy",
+        "eperm",
+        "locked",
+        "access is denied",
+        "being used by another process",
+    )
+    if os.name == "nt" or any(marker in lowered for marker in lock_markers):
+        return (
+            " Stop any running OpenCode processes (such as `opencode serve --service` "
+            "or an active MCP session), then retry."
+        )
+    return ""
 
 
 def _run_command(
@@ -586,10 +659,9 @@ class OpenCodeUpdater:
         self._npm_bin = npm_bin
         self._drain_callback = drain_callback
         if runtime_dirs is None:
-            home = Path.home()
             self._runtime_dirs = (
-                home / ".gemini" / "run" / "antigravity-delegation-mcp",
-                home / ".gemini" / "run" / "agy-opencode",
+                state.default_runtime_dir(),
+                *state.legacy_runtime_dirs(),
             )
         else:
             self._runtime_dirs = tuple(Path(item) for item in runtime_dirs)
@@ -760,12 +832,17 @@ class OpenCodeUpdater:
             )
         if upgrade_res.returncode != 0:
             detail = _proc_output(upgrade_res) or str(upgrade_res.returncode)
+            raw_output = (
+                f"{getattr(upgrade_res, 'stdout', '') or ''}\n"
+                f"{getattr(upgrade_res, 'stderr', '') or ''}"
+            )
+            hint = _opencode_lock_hint(raw_output)
             return self._failed(
                 status,
                 target,
                 steps + [f"opencode_upgrade_failed:{upgrade_res.returncode}"],
                 f"OpenCode upgrade to {target} failed (exit {upgrade_res.returncode}): "
-                f"{detail}. Run `opencode upgrade {target}` manually and retry.",
+                f"{detail}.{hint} Run `opencode upgrade {target}` manually and retry.",
             )
         steps.append(f"opencode_upgrade:{target}")
         _notify(observer, "opencode", "verify", "Verifying OpenCode version")

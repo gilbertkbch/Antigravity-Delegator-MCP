@@ -745,6 +745,140 @@ def test_opencode_updater_upgrade_oserror_returns_failed_without_npm_fallback(
     assert commands == [["opencode-test", "upgrade", "2.6.7"]]
 
 
+def test_proc_output_strips_ansi_spinner_noise_and_preserves_tail() -> None:
+    spinner = "".join(
+        f"\x1b[?25l\x1b[999D\x1b[J\x1b[35m• Upgrading opencode... {i}\x1b[0m\r"
+        for i in range(40)
+    )
+    long_lines = "\n".join(
+        f"downloading artifact {i} " + "x" * 20 for i in range(30)
+    )
+    stderr = (
+        spinner
+        + "\n"
+        + long_lines
+        + "\n\x1b[31mError: could not write opencode binary\x1b[0m\n"
+    )
+    result = SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+    output = updaters._proc_output(result, limit=120)
+    assert output.startswith("…")
+    assert output.endswith("Error: could not write opencode binary")
+    assert len(output) == 121
+    assert "\x1b" not in output
+    assert "\r" not in output
+    assert "Upgrading" not in output
+
+    # Spinner-only stderr falls back to meaningful stdout.
+    stdout_only = SimpleNamespace(
+        returncode=1,
+        stdout="\x1b[31mError: disk full\x1b[0m\n",
+        stderr=spinner,
+    )
+    assert updaters._proc_output(stdout_only) == "Error: disk full"
+
+    # OSC sequences are stripped as well.
+    osc = SimpleNamespace(
+        returncode=1,
+        stdout="",
+        stderr="\x1b]0;opencode title\x07boom\n",
+    )
+    assert updaters._proc_output(osc) == "boom"
+
+
+def test_opencode_updater_failure_message_strips_spinner_and_keeps_tail_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spinner = "".join(
+        f"\x1b[?25l\x1b[999D\x1b[J\x1b[35mo Upgrading... {i}\x1b[0m\r"
+        for i in range(40)
+    )
+    long_lines = "\n".join(f"progress chunk {i} " + "y" * 20 for i in range(40))
+    stderr = (
+        spinner
+        + "\n"
+        + long_lines
+        + "\n\x1b[31mError: permission denied while replacing binary\x1b[0m\n"
+    )
+
+    def fake_run(command: list[str], **kwargs: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(updaters.subprocess, "run", fake_run)
+    updater = OpenCodeUpdater(
+        opencode_bin="opencode-test",
+        runtime_dirs=(tmp_path,),
+        is_alive_fn=lambda pid: False,
+    )
+    result = updater.apply(_status("opencode", installed="2.6.0", latest="2.6.7"))
+    assert result.status == "failed"
+    assert result.error is not None
+    assert "Error: permission denied while replacing binary" in result.error
+    assert "\x1b" not in result.error
+    assert "\r" not in result.error
+    assert "Upgrading" not in result.error
+    assert "…" in result.error
+
+
+def test_opencode_updater_failure_includes_lock_hint_on_ebusy_and_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_run(command: list[str], **kwargs: Any) -> Any:
+        return SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="Error: EBUSY: resource busy or locked",
+        )
+
+    monkeypatch.setattr(updaters.subprocess, "run", failing_run)
+
+    monkeypatch.setattr(updaters.os, "name", "posix")
+    posix_updater = OpenCodeUpdater(
+        opencode_bin="opencode-test",
+        runtime_dirs=(tmp_path,),
+        is_alive_fn=lambda pid: False,
+    )
+    posix_result = posix_updater.apply(
+        _status("opencode", installed="2.6.0", latest="2.6.7")
+    )
+    assert posix_result.status == "failed"
+    assert posix_result.error is not None
+    assert "Stop any running OpenCode processes" in posix_result.error
+    assert "opencode serve --service" in posix_result.error
+    assert "MCP session" in posix_result.error
+    assert "EBUSY" in posix_result.error
+
+    # Windows always gets the actionable process-lock hint, even without lock keywords.
+    def timeout_run(command: list[str], **kwargs: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout="", stderr="network timeout")
+
+    monkeypatch.setattr(updaters.subprocess, "run", timeout_run)
+    monkeypatch.setattr(updaters.os, "name", "nt")
+    windows_updater = OpenCodeUpdater(
+        opencode_bin="opencode-test",
+        runtime_dirs=(tmp_path,),
+        is_alive_fn=lambda pid: False,
+    )
+    windows_result = windows_updater.apply(
+        _status("opencode", installed="2.6.0", latest="2.6.7")
+    )
+    assert windows_result.status == "failed"
+    assert windows_result.error is not None
+    assert "network timeout" in windows_result.error
+    assert "Stop any running OpenCode processes" in windows_result.error
+    assert "opencode serve --service" in windows_result.error
+
+
+def test_opencode_updater_default_runtime_dirs_use_state_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new_dir = tmp_path / "new-runtime"
+    old_dir = tmp_path / "old-runtime"
+    monkeypatch.setattr(updaters.state, "default_runtime_dir", lambda: new_dir)
+    monkeypatch.setattr(updaters.state, "legacy_runtime_dirs", lambda: [old_dir])
+    updater = OpenCodeUpdater(opencode_bin="opencode-test")
+    assert updater._runtime_dirs == (new_dir, old_dir)
+
+
 def test_opencode_updater_dry_run_and_version_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1046,6 +1180,283 @@ def test_tk_window_falls_back_to_fallback_or_clean_decline(
     )
     assert no_update.approved is False
     assert no_update.reason == "No updates available"
+
+
+def test_tk_dialog_copy_has_no_timestamp_and_exact_software_update_copy() -> None:
+    checked_at = "2099-12-31T23:59:59+00:00"
+    plan = UpdatePlan(
+        checked_at=checked_at,
+        components=(
+            _status(
+                "mcp",
+                installed="0.4.0",
+                latest="0.5.0",
+                update=True,
+                notes="## What's new\n- **Faster** startup with `agy-opencode`",
+                release_url=f"{DEFAULT_MCP_GITHUB_URL}/releases/tag/v0.5.0",
+            ),
+            ComponentVersionStatus(
+                component="opencode",
+                installed_version=None,
+                latest_version="2.6.7",
+                update_available=False,
+                source="supported_version",
+                error="Error detecting the installed OpenCode version.",
+            ),
+        ),
+    )
+
+    copy = tk_window.build_dialog_copy(plan)
+    assert copy.title == "Software Update"
+    assert copy.headline == "Software Update"
+    assert copy.subtitle == (
+        "AGY Delegation MCP 0.5.0 is now available (you have 0.4.0). "
+        "Would you like to upgrade now?"
+    )
+    assert [item.component for item in copy.checkboxes] == ["mcp"]
+    assert all(item.checked for item in copy.checkboxes)
+    assert any(
+        "Error detecting the installed OpenCode version." in warning
+        for warning in copy.warnings
+    )
+    assert copy.release_notes_label == "Release notes:"
+    assert copy.release_link_text == "View release on GitHub"
+    assert copy.release_url == f"{DEFAULT_MCP_GITHUB_URL}/releases/tag/v0.5.0"
+    assert copy.release_notes_component == "mcp"
+    assert "## What's new" in copy.release_notes
+
+    rendered = tk_window.dialog_copy_text(copy)
+    assert checked_at not in rendered
+    assert "2099-12-31" not in rendered
+    assert "checked at" not in rendered.lower()
+    assert "timestamp" not in rendered.lower()
+
+
+def test_parse_markdown_lines_formats_github_release_markdown() -> None:
+    markdown = (
+        "# What's New\n\n"
+        "## Highlights\n"
+        "- Added **bold** support and `inline code`\n"
+        "* Second bullet item\n"
+        "A paragraph that wraps\n"
+        "across two source lines.\n\n"
+        "### Fixes\n"
+        "Plain **bold** paragraph.\n"
+    )
+    lines = tk_window.parse_markdown_lines(markdown)
+    content_lines = [line for line in lines if line.kind != "blank"]
+    assert [line.kind for line in content_lines] == [
+        "heading1",
+        "heading2",
+        "bullet",
+        "bullet",
+        "paragraph",
+        "heading3",
+        "paragraph",
+    ]
+    assert content_lines[0].text == "What's New"
+    assert content_lines[1].text == "Highlights"
+
+    bullet = content_lines[2]
+    assert bullet.text.startswith("• ")
+    assert any(span.text == "bold" and span.bold for span in bullet.spans)
+    assert any(span.text == "inline code" and span.code for span in bullet.spans)
+    assert content_lines[3].text == "• Second bullet item"
+
+    paragraph = content_lines[4]
+    assert paragraph.text == "A paragraph that wraps across two source lines."
+    assert content_lines[5].text == "Fixes"
+    last = content_lines[6]
+    assert last.text == "Plain bold paragraph."
+    assert any(span.text == "bold" and span.bold for span in last.spans)
+
+    truncated = tk_window.parse_markdown_lines("x" * 200, limit=20)
+    assert len("".join(line.text for line in truncated)) <= 20
+
+    # GitHub links keep their visible label; fenced code stays verbatim.
+    linked = tk_window.parse_markdown_lines(
+        "See [release notes](https://example.com) and:\n```\ncode line\n```"
+    )
+    assert linked[0].text == "See release notes and:"
+    assert any(line.kind == "code" and line.text == "code line" for line in linked)
+
+
+def test_build_release_notes_text_uses_github_body_and_opencode_fallback() -> None:
+    response = _FakeResponse(
+        200,
+        {
+            "tag_name": "v0.5.0",
+            "body": (
+                "## Highlights\n"
+                "- **Faster** startup with `agy-opencode`\n"
+                "- Fixed update checks\n"
+            ),
+            "html_url": f"{DEFAULT_MCP_GITHUB_URL}/releases/tag/v0.5.0",
+        },
+    )
+    mcp_status = McpReleaseChecker(
+        installed_version="0.4.0", client=_FakeClient(response)
+    ).check()
+    assert mcp_status.update_available is True
+    assert mcp_status.release_notes is not None
+    assert tk_window.build_release_notes_text(mcp_status) == mcp_status.release_notes
+
+    plan = UpdatePlan(
+        checked_at="2026-01-01T00:00:00+00:00",
+        components=(
+            mcp_status,
+            _status("opencode", installed="2.6.6", latest="2.6.7", update=True),
+        ),
+    )
+    copy = tk_window.build_dialog_copy(plan)
+    assert copy.release_notes == mcp_status.release_notes
+    assert copy.release_url == mcp_status.release_url
+    assert copy.release_notes_component == "mcp"
+    assert any(item.component == "opencode" for item in copy.checkboxes)
+
+    parsed = tk_window.parse_markdown_lines(copy.release_notes)
+    assert any(line.kind == "heading2" and line.text == "Highlights" for line in parsed)
+    bullets = [line for line in parsed if line.kind == "bullet"]
+    assert len(bullets) == 2
+    assert bullets[0].text.startswith("• ")
+    assert any(span.text == "Faster" and span.bold for span in bullets[0].spans)
+    assert any(span.text == "agy-opencode" and span.code for span in bullets[0].spans)
+
+    oc_status = _status("opencode", installed="2.6.6", latest="2.6.7", update=True)
+    fallback = tk_window.build_release_notes_text(oc_status)
+    assert "OpenCode 2.6.7" in fallback
+    assert "pinned supported version" in fallback
+    assert "you have 2.6.6" in fallback
+    assert "opencode upgrade 2.6.7" in fallback
+
+    oc_plan = UpdatePlan(checked_at="2026-01-01T00:00:00+00:00", components=(oc_status,))
+    oc_copy = tk_window.build_dialog_copy(oc_plan)
+    assert oc_copy.release_notes == fallback
+    assert oc_copy.release_url is None
+    assert oc_copy.subtitle == (
+        "OpenCode 2.6.7 is now available (you have 2.6.6). "
+        "Would you like to upgrade now?"
+    )
+
+    long_notes = _status("mcp", notes="x" * 5000)
+    default_limit_notes = tk_window.build_release_notes_text(long_notes)
+    assert tk_window.DEFAULT_NOTES_LIMIT == 4000
+    assert TkApprovalWindow()._notes_limit == 4000
+    assert len(default_limit_notes) == 4000
+    assert default_limit_notes.endswith("…")
+
+
+def test_tk_dialog_layout_builds_checkboxes_notes_and_only_two_buttons() -> None:
+    tk = pytest.importorskip("tkinter")
+    from tkinter import ttk
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+
+    def descendants(widget: Any) -> list[Any]:
+        found: list[Any] = []
+        for child in widget.winfo_children():
+            found.append(child)
+            found.extend(descendants(child))
+        return found
+
+    try:
+        root.withdraw()
+        checked_at = "2099-12-31T23:59:59+00:00"
+        plan = UpdatePlan(
+            checked_at=checked_at,
+            components=(
+                _status(
+                    "mcp",
+                    installed="0.4.0",
+                    latest="0.5.0",
+                    update=True,
+                    notes=(
+                        "## What's new\n"
+                        "- **Faster** startup with `agy-opencode`\n"
+                    ),
+                    release_url=f"{DEFAULT_MCP_GITHUB_URL}/releases/tag/v0.5.0",
+                ),
+                _status("opencode", installed="2.6.6", latest="2.6.7", update=True),
+            ),
+        )
+        window = TkApprovalWindow(notes_limit=4000)
+        widgets = window._build_dialog(
+            root, plan, on_upgrade=lambda: None, on_cancel=lambda: None
+        )
+        root.update_idletasks()
+
+        assert root.title() == "Software Update"
+        assert root.bind("<Escape>")
+        assert root.bind("<Return>")
+
+        buttons = [
+            child
+            for child in descendants(root)
+            if isinstance(child, ttk.Button)
+        ]
+        assert sorted(str(button.cget("text")) for button in buttons) == [
+            "Cancel",
+            "Upgrade",
+        ]
+
+        assert len(widgets.checkbuttons) == 2
+        assert sorted(
+            str(checkbox.cget("text")) for checkbox in widgets.checkbuttons
+        ) == [
+            "AGY Delegation MCP 0.5.0 (you have 0.4.0)",
+            "OpenCode 2.6.7 (you have 2.6.6)",
+        ]
+        assert all(bool(var.get()) for var in widgets.vars_by_component.values())
+        assert not widgets.upgrade_button.instate(["disabled"])
+
+        assert int(widgets.emblem_canvas.cget("width")) == 48
+        assert int(widgets.emblem_canvas.cget("height")) == 48
+        assert len(widgets.emblem_canvas.find_all()) > 0
+        assert str(widgets.headline_label.cget("text")) == "Software Update"
+        assert str(widgets.headline_label.cget("foreground")).upper() == "#007AFF"
+        assert "is now available" in str(widgets.subtitle_label.cget("text"))
+        assert str(widgets.notes_label.cget("text")) == "Release notes:"
+        assert widgets.release_link_label is not None
+        assert str(widgets.release_link_label.cget("text")) == "View release on GitHub"
+
+        notes = widgets.notes_text.get("1.0", "end")
+        assert "What's new" in notes
+        assert "• " in notes
+        assert "Faster" in notes
+        assert "agy-opencode" in notes
+        assert "2099-12-31" not in notes
+        assert str(widgets.notes_text.cget("state")) == "disabled"
+        assert widgets.notes_text.tag_ranges("heading2")
+        assert widgets.notes_text.tag_ranges("bullet")
+        assert widgets.notes_text.tag_ranges("bold")
+        assert widgets.notes_text.tag_ranges("code")
+
+        visible_texts: list[str] = [notes]
+        for child in descendants(root):
+            try:
+                text_value = child.cget("text")
+            except Exception:
+                continue
+            if text_value is not None:
+                visible_texts.append(str(text_value))
+        combined = "\n".join(visible_texts)
+        assert checked_at not in combined
+        assert "2099-12-31" not in combined
+
+        widgets.vars_by_component["mcp"].set(False)
+        root.update_idletasks()
+        assert not widgets.upgrade_button.instate(["disabled"])
+        widgets.vars_by_component["opencode"].set(False)
+        root.update_idletasks()
+        assert widgets.upgrade_button.instate(["disabled"])
+        widgets.vars_by_component["opencode"].set(True)
+        root.update_idletasks()
+        assert not widgets.upgrade_button.instate(["disabled"])
+    finally:
+        root.destroy()
 
 
 async def test_mcp_elicitation_interactor_accept_decline_cancel_and_errors() -> None:

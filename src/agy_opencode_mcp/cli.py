@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from .config import ServerConfig
@@ -128,11 +129,16 @@ def disable(config: ServerConfig | None = None) -> dict[str, Any]:
 
 
 def _build_patcher(config: ServerConfig) -> Any:
+    runtime_dirs: list[Path] = []
+    for candidate in (config.runtime_dir, *legacy_runtime_dirs()):
+        path = Path(candidate)
+        if path not in runtime_dirs:
+            runtime_dirs.append(path)
     return create_default_patcher(
         repo=config.mcp_github_repo,
         opencode_bin=config.opencode_bin,
         supported_opencode_version=config.supported_opencode_version,
-        runtime_dirs=(config.runtime_dir,),
+        runtime_dirs=tuple(runtime_dirs),
     )
 
 

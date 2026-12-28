@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from agy_opencode_mcp import cli, server
+from agy_opencode_mcp import cli, server, state
 from agy_opencode_mcp.config import ServerConfig
 from agy_opencode_mcp.patcher.interfaces import (
     DEFAULT_MCP_GITHUB_REPO,
@@ -287,6 +287,37 @@ def test_server_control_result_accepts_optional_updates_available() -> None:
 # ---------------------------------------------------------------------------
 # CLI `agy-opencode update`
 # ---------------------------------------------------------------------------
+
+
+def test_cli_build_patcher_passes_current_and_legacy_runtime_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = ServerConfig.from_env(tmp_path)
+    legacy_first = tmp_path / "legacy-first"
+    legacy_second = tmp_path / "legacy-second"
+    monkeypatch.setattr(cli, "legacy_runtime_dirs", lambda: [legacy_first, legacy_second])
+    captured: dict[str, Any] = {}
+
+    def fake_create_default_patcher(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(cli, "create_default_patcher", fake_create_default_patcher)
+    cli._build_patcher(config)
+    assert captured["runtime_dirs"] == (
+        config.runtime_dir,
+        legacy_first,
+        legacy_second,
+    )
+
+    # Duplicate legacy entries are dropped while preserving first-seen order.
+    monkeypatch.setattr(
+        cli,
+        "legacy_runtime_dirs",
+        lambda: [config.runtime_dir, legacy_first, legacy_first],
+    )
+    cli._build_patcher(config)
+    assert captured["runtime_dirs"] == (config.runtime_dir, legacy_first)
 
 
 def test_cli_update_check_json_uses_default_patcher_and_saves_cache(
@@ -565,6 +596,39 @@ def test_root_launchers_mirror_setup_and_prefer_venv() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_server_build_patcher_passes_current_and_legacy_runtime_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = ServerConfig.from_env(tmp_path)
+    legacy_first = tmp_path / "legacy-first"
+    legacy_second = tmp_path / "legacy-second"
+    monkeypatch.setattr(server, "legacy_runtime_dirs", lambda: [legacy_first, legacy_second])
+    captured: list[dict[str, Any]] = []
+
+    def fake_create_default_patcher(**kwargs: Any) -> Any:
+        captured.append(dict(kwargs))
+        return SimpleNamespace()
+
+    monkeypatch.setattr(server, "create_default_patcher", fake_create_default_patcher)
+    server._build_patcher(config)
+    server._build_patcher(config, drain_callback=lambda: None, timeout=2.0)
+    expected = (config.runtime_dir, legacy_first, legacy_second)
+    assert captured[0]["runtime_dirs"] == expected
+    assert "drain_callback" not in captured[0]
+    assert captured[1]["runtime_dirs"] == expected
+    assert callable(captured[1]["drain_callback"])
+    assert captured[1]["timeout"] == 2.0
+
+    # Duplicate legacy entries are removed while preserving order.
+    monkeypatch.setattr(
+        server,
+        "legacy_runtime_dirs",
+        lambda: [config.runtime_dir, legacy_first, legacy_first],
+    )
+    server._build_patcher(config)
+    assert captured[-1]["runtime_dirs"] == (config.runtime_dir, legacy_first)
+
+
 def _patch_factory(
     monkeypatch: pytest.MonkeyPatch,
     service_factory: Any,
@@ -632,7 +696,11 @@ async def test_mcp_patch_confirm_auto_approves_with_mcp_confirmed_source(
     assert len(updaters["mcp"].calls) == 1
     assert updaters["opencode"].calls == []
     assert "drain_callback" in captured["kwargs"]
-    assert captured["kwargs"]["runtime_dirs"] == (ServerConfig.from_env(tmp_path).runtime_dir,)
+    expected_runtime_dirs = (
+        ServerConfig.from_env(tmp_path).runtime_dir,
+        *state.legacy_runtime_dirs(),
+    )
+    assert captured["kwargs"]["runtime_dirs"] == expected_runtime_dirs
 
 
 @pytest.mark.asyncio
