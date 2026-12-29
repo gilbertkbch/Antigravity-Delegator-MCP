@@ -198,31 +198,6 @@ class ModelSettingsResult(BaseModel):
     message: str = ""
 
 
-class ProviderManageResult(BaseModel):
-    """Structured output for `opencode_manage_provider` (never includes secrets)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    action: Literal["list", "open_portal", "import_env", "verify_cli"]
-    ok: bool = True
-    harness: str = "opencode"
-    providers: list[dict[str, Any]] = Field(default_factory=list)
-    provider_id: str | None = None
-    provider_name: str | None = None
-    added_models: list[dict[str, Any]] = Field(default_factory=list)
-    recommended_default: dict[str, str] | None = None
-    ask_set_default: bool = False
-    portal_url: str | None = None
-    browser_opened: bool | None = None
-    cancelled: bool = False
-    timed_out: bool = False
-    message: str = ""
-    error: str | None = None
-    auth_confirmed: bool | None = None
-    validation: dict[str, Any] | None = None
-    validation_notice: str = ""
-
-
 class DaemonStatus(BaseModel):
     """Sanitized runtime status of the managed OpenCode daemon."""
 

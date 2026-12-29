@@ -1,12 +1,9 @@
-"""Comprehensive tests for v0.5.0 HarnessAdapter, Direct API onboarding,
-customizable model settings, cross-platform managed runtime, CLI, and uninstall safety."""
+"""Comprehensive tests for v0.5.0 HarnessAdapter, customizable model settings,
+cross-platform managed runtime, CLI, and uninstall safety."""
 
 from __future__ import annotations
 
-import asyncio
 import json
-import threading
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +12,7 @@ import pytest
 from agy_opencode_mcp import cli
 from agy_opencode_mcp.config import ServerConfig
 from agy_opencode_mcp.contract.validate import _default_model_spec
-from agy_opencode_mcp.daemon.http_client import OpenCodeClient
 from agy_opencode_mcp.daemon.manager import DaemonPool
-from agy_opencode_mcp.harness.adapter import CustomProviderSpec, ProviderConnectResult, ProviderInfo
-from agy_opencode_mcp.harness.cli_probe import CliResult, OpenCodeCliProbe
 from agy_opencode_mcp.harness.opencode import OpenCodeHarnessAdapter
 from agy_opencode_mcp.harness.runtime import (
     detect_existing_opencode,
@@ -29,10 +23,7 @@ from agy_opencode_mcp.patcher.checkers import OpenCodeReleaseChecker
 from agy_opencode_mcp.server import create_server
 from agy_opencode_mcp.settings import (
     DEFAULT_MODEL_REF,
-    ModelRef,
-    load_settings,
     save_opencode_location,
-    update_model_settings,
 )
 from agy_opencode_mcp.tools.delegation.service import DelegationService
 
@@ -86,160 +77,26 @@ def test_detect_existing_opencode_prefers_stored_location_and_distinguishes_mana
 
 
 # ---------------------------------------------------------------------------
-# 2. OpenCodeHarnessAdapter — Direct API Built-in & Custom Providers + Redaction
+# 2. MCP Tools, Hot-Reload Default Model & List Models Surfacing
 # ---------------------------------------------------------------------------
-
-
-def _fake_cli_probe(*auth_ids: str) -> OpenCodeCliProbe:
-    """In-memory OpenCodeCliProbe that never spawns a real `opencode` process."""
-    entries = [
-        {
-            "id": pid,
-            "name": pid.title(),
-            "connections": [
-                {"type": "credential", "id": f"cred_{pid}", "label": pid, "method": "key"}
-            ],
-        }
-        for pid in (auth_ids or ("deepseek", "my-gateway"))
-    ]
-
-    def runner(argv: Any, timeout_s: float, extra_env: Any, cwd: Any) -> CliResult:
-        args = [str(a) for a in argv]
-        if args[1:3] == ["auth", "list"]:
-            return CliResult(returncode=0, stdout=json.dumps(entries), stderr="")
-        if args[1:2] == ["models"]:
-            lines = [f"{pid}/model" for pid in (auth_ids or ("deepseek", "my-gateway"))]
-            return CliResult(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
-        if args[1:2] == ["run"]:
-            return CliResult(returncode=0, stdout="OK\n", stderr="> build\n")
-        if args[1:3] == ["auth", "logout"]:
-            return CliResult(returncode=0, stdout="", stderr="")
-        return CliResult(returncode=1, stdout="", stderr="unexpected fake CLI command")
-
-    return OpenCodeCliProbe(lambda: "opencode", runner=runner)
 
 
 class _FakeClient:
     def __init__(self) -> None:
-        self.requests: list[tuple[str, str, dict[str, Any] | None]] = []
         self.models: list[dict[str, Any]] = [
-            {"providerID": "opencode", "modelID": "deepseek-v4.1-flash-free", "name": "DeepSeek Free", "free": True}
+            {
+                "providerID": "opencode",
+                "modelID": "deepseek-v4.1-flash-free",
+                "name": "DeepSeek Free",
+                "free": True,
+            }
         ]
-        self.fail_next_connect: str | None = None
-
-    async def _request(
-        self,
-        method: str,
-        path: str,
-        *,
-        directory: Path | None = None,
-        json_body: dict[str, Any] | None = None,
-        retry_on_disconnect: bool = True,
-    ) -> Any:
-        self.requests.append((method, path, json_body))
-        if path == "/api/integration":
-            return [{"id": "deepseek", "name": "DeepSeek", "connections": [], "methods": [{"id": "key"}]}]
-        if path.endswith("/connect/key"):
-            if self.fail_next_connect:
-                raise RuntimeError(self.fail_next_connect)
-            pid = path.split("/")[3]
-            self.models.append({"providerID": pid, "modelID": f"{pid}-chat", "name": f"{pid} Chat"})
-            return {"ok": True}
-        if path == "/api/location/reload":
-            return {"ok": True}
-        return {}
 
     async def list_models(self, directory: Path | None = None) -> list[dict[str, Any]]:
         return list(self.models)
 
     async def close(self) -> None:
         return None
-
-
-@pytest.mark.asyncio
-async def test_opencode_harness_adapter_connect_builtin_and_redact_secret_on_error(
-    tmp_path: Path,
-) -> None:
-    cfg = ServerConfig.from_env(tmp_path)
-    pool = DaemonPool(cfg)
-    fake_client = _FakeClient()
-    adapter = OpenCodeHarnessAdapter(  # type: ignore[arg-type]
-        pool, fake_client, cfg, cli_probe=_fake_cli_probe()
-    )
-
-    providers = await adapter.list_providers(directory=tmp_path)
-    assert any(p.id == "deepseek" for p in providers)
-
-    secret = "sk-direct-secret-12345"
-    res = await adapter.connect_provider_key("deepseek", secret, label="Personal", directory=tmp_path)
-    assert res.ok is True
-    assert res.ask_set_default is True
-    assert res.recommended_default == {"provider": "deepseek", "id": "deepseek-chat"}
-    assert secret not in json.dumps(res.to_dict())
-
-    # On failure containing the secret, the error message must redact it completely
-    fake_client.fail_next_connect = f"Upstream rejected key {secret} with 401"
-    failed = await adapter.connect_provider_key("openai", secret, directory=tmp_path)
-    assert failed.ok is False
-    assert failed.error is not None
-    assert secret not in failed.error
-    assert "[REDACTED]" in failed.error
-
-
-@pytest.mark.asyncio
-async def test_opencode_harness_adapter_custom_provider_writes_shared_config_and_backs_up(
-    tmp_path: Path,
-) -> None:
-    cfg = ServerConfig.from_env(tmp_path)
-    pool = DaemonPool(cfg)
-    fake_client = _FakeClient()
-    oc_config = tmp_path / ".config" / "opencode" / "opencode.json"
-    oc_config.parent.mkdir(parents=True)
-    oc_config.write_text('// existing comment\n{"model": "opencode/deepseek-v4.1-flash-free"}\n', encoding="utf-8")
-
-    adapter = OpenCodeHarnessAdapter(  # type: ignore[arg-type]
-        pool, fake_client, cfg, opencode_config_path=oc_config, cli_probe=_fake_cli_probe()
-    )
-    secret = "sk-custom-endpoint-xyz"
-    res = await adapter.configure_custom_provider(
-        CustomProviderSpec(
-            provider_id="my-gateway",
-            name="My Gateway",
-            base_url="https://api.example.com/v1",
-            api_key=secret,
-            model_ids=("custom-coder-1",),
-        ),
-        directory=tmp_path,
-    )
-    assert res.ok is True
-    assert res.ask_set_default is True
-    assert res.recommended_default == {"provider": "my-gateway", "id": "custom-coder-1"}
-    assert secret not in json.dumps(res.to_dict())
-
-    written = json.loads(oc_config.read_text(encoding="utf-8"))
-    assert written["model"] == "opencode/deepseek-v4.1-flash-free"
-    assert written["providers"]["my-gateway"]["options"]["baseURL"] == "https://api.example.com/v1"
-    assert "custom-coder-1" in written["providers"]["my-gateway"]["models"]
-    backups = list(oc_config.parent.glob("opencode.json.backup-*"))
-    assert len(backups) == 1
-
-    # Non-HTTPS remote URL must be rejected cleanly
-    bad = await adapter.configure_custom_provider(
-        CustomProviderSpec(
-            provider_id="insecure",
-            name="Bad",
-            base_url="http://evil.example.com/v1",
-            api_key=secret,
-            model_ids=("m1",),
-        )
-    )
-    assert bad.ok is False
-    assert "https://" in (bad.error or "")
-
-
-# ---------------------------------------------------------------------------
-# 3. MCP Tools, Hot-Reload Default Model & Portal End-to-End
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -282,33 +139,15 @@ async def test_mcp_model_settings_tool_hot_reloads_and_surfaces_in_list_models(
 
 
 @pytest.mark.asyncio
-async def test_service_manage_provider_import_env_and_verify_cli(
+async def test_service_list_models_surfaces_default_and_fallbacks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DELEGATION_SETTINGS_FILE", str(tmp_path / "settings.json"))
-    monkeypatch.setenv("MY_DIRECT_API_KEY", "sk-env-imported-secret-777")
     cfg = ServerConfig.from_env(tmp_path)
     pool = DaemonPool(cfg)
     fake_client = _FakeClient()
-    harness = OpenCodeHarnessAdapter(  # type: ignore[arg-type]
-        pool, fake_client, cfg, cli_probe=_fake_cli_probe()
-    )
+    harness = OpenCodeHarnessAdapter(pool, fake_client, cfg)  # type: ignore[arg-type]
     service = DelegationService(cfg, pool, fake_client, harness=harness)  # type: ignore[arg-type]
-
-    res = await service.manage_provider(
-        "import_env",
-        provider_id="deepseek",
-        env_var="MY_DIRECT_API_KEY",
-        directory=str(tmp_path),
-    )
-    assert res.ok is True
-    assert res.ask_set_default is True
-    assert res.recommended_default == {"provider": "deepseek", "id": "deepseek-chat"}
-    assert "sk-env-imported-secret-777" not in json.dumps(res.model_dump())
-
-    verified = await service.manage_provider("verify_cli", provider_id="deepseek", directory=str(tmp_path))
-    assert verified.ok is True
-    assert verified.ask_set_default is True
 
     listed = await service.list_models(directory=str(tmp_path))
     assert listed.default_model == DEFAULT_MODEL_REF.to_dict()

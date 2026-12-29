@@ -771,7 +771,6 @@ def install_plugin(
             source / "plugin.json",
             source / "rules" / "AGENTS.md",
             source / "skills" / "opencode-delegator-off" / "SKILL.md",
-            source / "skills" / "opencode-add-api" / "SKILL.md",
             source / "skills" / "opencode-models" / "SKILL.md",
             source / "agents" / "opencode-worker.md",
         ),
@@ -1065,8 +1064,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Restart Antigravity to load the MCP server, companion plugin, and standalone skill.")
     print(
         f"Supported OpenCode version: v{get_supported_opencode_version()}. "
-        "Use /opencode-add-api (or `agy-opencode api add`) to connect a direct API provider, "
-        "and /opencode-models (or `agy-opencode config`) to customize default and fallback models."
+        "Use /opencode-models (or `agy-opencode config`) to customize default and fallback models. "
+        "If an API key needs to be added, do so in OpenCode using the `opencode` command (e.g. `opencode auth login`)."
     )
     return 0
 

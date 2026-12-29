@@ -32,7 +32,7 @@ Do not call `opencode_server_control` with `action="enable"` when the delegation
 4. **Real `verification.command`**: provide a deterministic command (`pytest -q`, `npm test`, etc.). The server (harness) owns verification: it runs the command independently after the Scope Guard passes, truncates the output tail, and redacts runtime secrets before returning or archiving it. The worker is told not to run the full suite itself, so keep the command as targeted as the change allows.
 5. **Explicit `directory` when the server working directory differs**: if the target repository is not the MCP server's working directory, pass `directory` (absolute git repo root) so validation, the Scope Guard, verification, and the worker session all run in the right workspace.
 
-## Model Selection, Direct API & Rate-Limit Fallback
+## Model Selection & Rate-Limit Fallback
 
 - **Default model**: Omit `model` by default so the MCP server uses the user's configured default model (initial default: `opencode/deepseek-v4.1-flash-free`, hot-reloaded from `~/.gemini/config/antigravity-delegation-mcp-settings.json` and customizable via `/opencode-models`, `opencode_model_settings`, or `agy-opencode config`).
 - **Automatic reasoning variant**: omit `variant` (or leave it at `default`) and the server selects the model's `high` reasoning variant when it is advertised, otherwise the model default. Set `variant` explicitly (`low`/`high`/`max`/`thinking`) only to override.
@@ -41,7 +41,7 @@ Do not call `opencode_server_control` with `action="enable"` when the delegation
   2. Call `opencode_list_models` to inspect the models and providers currently available in OpenCode as well as the user's configured `default_model` and top-3 `fallback_models`.
   3. **Trigger the native `ask_question` tool** (never silently switch to another/paid model without approval) offering the user's configured top-3 `fallback_models` in order (the `ask_question` UI automatically adds an "Other" option for a user-designated model).
   4. Retry with the user's chosen `model={"provider": "<provider>", "id": "<model_id>"}` (resolving the exact provider and model ID from `opencode_list_models`, and reusing `session_id` if a session already exists).
-- **Adding a Direct API (`/opencode-add-api`)**: Use `opencode_manage_provider` (prefer `action="open_portal"` for a local-only `127.0.0.1` masked browser form so keys never enter chat, or `action="verify_cli"` after the user runs `opencode auth login`). **Before calling any add action**, tell the user upfront that OpenCode will confirm receipt via `opencode auth list --format json` and send one short test prompt (`Reply with exactly: OK`) to the new model with `opencode run` to check the key works (uses a few tokens). On failure (`ok: false`), report `error` verbatim (already redacted, rolled back) and never ask about a default model. As soon as validation succeeds (`ask_set_default: true`), immediately trigger `ask_question` asking whether to set the new model as default (calling `opencode_model_settings(action="set", ...)` if confirmed).
+- **Adding an API key**: If an API key needs to be added, add it directly in OpenCode using the `opencode` command (for example, `opencode auth login` or `/connect` inside `opencode`).
 - **Customizing Default & Top-3 Fallback Models (`/opencode-models`)**: Use `opencode_model_settings(action="get"|"set"|"reset")` alongside `opencode_list_models` and `ask_question`, or `agy-opencode config` in CLI. Changes hot-reload immediately with zero restart.
 
 ## Session Continuity (`session_id`)

@@ -142,13 +142,6 @@ def _build_patcher(config: ServerConfig) -> Any:
     )
 
 
-def _build_cli_probe(config: ServerConfig) -> Any:
-    from .daemon.manager import resolve_opencode_binary
-    from .harness.cli_probe import OpenCodeCliProbe
-
-    return OpenCodeCliProbe(lambda: resolve_opencode_binary(config.opencode_bin))
-
-
 def _make_cli_interactor(*, json_output: bool) -> CliApprovalInteractor:
     if json_output:
         # Keep stdout machine-readable when --json is combined with an interactive CLI prompt.
@@ -291,105 +284,6 @@ def _run_config(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     return ({"command": "config", "error": f"Unknown config action: {action}"}, 2)
 
 
-def _run_api(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
-    import asyncio
-    from .daemon.http_client import OpenCodeClient
-    from .daemon.manager import DaemonPool, resolve_opencode_binary
-    from .harness.cli_probe import VALIDATION_NOTICE
-    from .settings import update_model_settings
-    from .tools.delegation.service import DelegationService
-
-    cfg = ServerConfig.from_env()
-    action = getattr(args, "api_action", None) or "list"
-    json_output = bool(getattr(args, "json_output", False))
-    model_id = getattr(args, "model", None)
-
-    async def _exec() -> dict[str, Any]:
-        pool = DaemonPool(cfg)
-        client = OpenCodeClient(pool)
-        service = DelegationService(cfg, pool, client)
-        try:
-            if action == "list":
-                res = await service.manage_provider("list")
-                return {"command": "api", "action": "list", **res.model_dump()}
-
-            if not json_output:
-                print(VALIDATION_NOTICE)
-
-            mode = getattr(args, "mode", "portal")
-            if mode == "cli":
-                baseline: frozenset[str] = frozenset()
-                try:
-                    entries = _build_cli_probe(cfg).auth_list()
-                    baseline = frozenset(
-                        cid for entry in entries for cid in entry.credential_ids if cid
-                    )
-                except Exception as exc:
-                    return {
-                        "command": "api",
-                        "action": "add",
-                        "ok": False,
-                        "error": f"Could not snapshot OpenCode credentials before CLI login: {exc}",
-                    }
-                if not json_output:
-                    print(
-                        "Launching OpenCode CLI (`opencode auth login`) so you can add your "
-                        "direct API key locally..."
-                    )
-                binary = resolve_opencode_binary(cfg.opencode_bin)
-                subprocess.run([binary, "auth", "login"], check=False)
-                res = await service.manage_provider(
-                    "verify_cli",
-                    provider_id=getattr(args, "provider", None),
-                    model_id=model_id,
-                    baseline_credential_ids=baseline,
-                )
-            elif getattr(args, "from_env", None):
-                res = await service.manage_provider(
-                    "import_env",
-                    provider_id=getattr(args, "provider", None),
-                    env_var=args.from_env,
-                    model_id=model_id,
-                )
-            else:
-                if not json_output:
-                    print(
-                        "Opening a local-only (127.0.0.1) masked API key form in your browser. "
-                        "Your key is sent directly to your local OpenCode harness and never leaves "
-                        "your computer."
-                    )
-                res = await service.manage_provider(
-                    "open_portal",
-                    wait_timeout_s=float(getattr(args, "timeout", 300)),
-                    open_browser=not bool(getattr(args, "no_browser", False)),
-                    model_id=model_id,
-                )
-
-            payload = {"command": "api", "action": "add", **res.model_dump()}
-            if res.ok and res.ask_set_default and res.recommended_default and not json_output:
-                rec = res.recommended_default
-                qualified = f"{rec.get('provider', '')}/{rec.get('id', '')}".strip("/")
-                try:
-                    answer = input(
-                        f"Model `{qualified}` is now live in OpenCode. "
-                        f"Set `{qualified}` as your default delegation model? [y/N]: "
-                    ).strip().lower()
-                except EOFError:
-                    answer = ""
-                if answer in {"y", "yes"}:
-                    updated = update_model_settings(cfg.settings_file, default_model=rec)
-                    payload["default_updated"] = True
-                    payload["default_model"] = updated.default_model.to_dict()
-                    print(f"Default delegation model set to `{updated.default_model.qualified}`.")
-            return payload
-        finally:
-            await client.close()
-            await pool.stop_all()
-
-    payload = asyncio.run(_exec())
-    return payload, (0 if payload.get("ok", True) else 1)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agy-opencode",
@@ -476,37 +370,6 @@ def build_parser() -> argparse.ArgumentParser:
     set_fb = config_sub.add_parser("set-fallbacks", help="Set up to 3 fallback models (<provider>/<id>)")
     set_fb.add_argument("models", nargs="+", help="1 to 3 fallback model references in priority order")
     set_fb.add_argument("--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
-
-    api_parser = subparsers.add_parser(
-        "api",
-        help="List or add Direct API providers into the OpenCode harness",
-    )
-    api_parser.add_argument(
-        "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS
-    )
-    api_sub = api_parser.add_subparsers(dest="api_action")
-    api_list = api_sub.add_parser("list", help="List available and connected OpenCode providers")
-    api_list.add_argument("--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
-    api_add = api_sub.add_parser(
-        "add",
-        help="Add a direct API key via local 127.0.0.1 masked browser form (or OpenCode CLI)",
-    )
-    api_add.add_argument(
-        "--mode",
-        choices=("portal", "cli"),
-        default="portal",
-        help="Onboarding surface: local 127.0.0.1 masked form ('portal', default) or OpenCode CLI ('cli').",
-    )
-    api_add.add_argument("--provider", help="Provider ID (for --from-env or --mode cli filtering)")
-    api_add.add_argument(
-        "--model",
-        dest="model",
-        help="Model ID to use for the validation test prompt (defaults to the first live model)",
-    )
-    api_add.add_argument("--from-env", dest="from_env", help="Import key directly from a local env var name")
-    api_add.add_argument("--timeout", type=int, default=300, help="Portal wait timeout in seconds (default: 300)")
-    api_add.add_argument("--no-browser", action="store_true", dest="no_browser", help="Do not auto-open browser")
-    api_add.add_argument("--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
     return parser
 
 
@@ -632,20 +495,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if isinstance(loc, dict) and loc.get("path"):
                     kind = "managed" if loc.get("managed") else "external"
                     print(f"OpenCode binary ({kind}): {loc['path']}")
-        return rc
-    elif args.command == "api":
-        payload, rc = _run_api(args)
-        if bool(args.json_output):
-            print(json.dumps(payload, indent=2, ensure_ascii=False))
-        else:
-            if payload.get("error"):
-                print(f"error: {payload['error']}", file=sys.stderr)
-            elif payload.get("action") == "list":
-                for p in payload.get("providers") or []:
-                    state_txt = "connected" if p.get("connected") else "available"
-                    print(f"  - {p.get('name')} [{p.get('id')}] ({state_txt})")
-            elif payload.get("message"):
-                print(payload["message"])
         return rc
     else:
         parser.print_help()

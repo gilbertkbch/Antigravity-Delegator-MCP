@@ -26,7 +26,6 @@ from .contract.models import (
     ListModelsResult,
     ModelSettingsResult,
     ModelSpec,
-    ProviderManageResult,
     ServerControlResult,
     TargetFiles,
     VerificationSpec,
@@ -75,7 +74,6 @@ DELEGATION_TOOL_NAMES: tuple[str, ...] = (
     "delegate_discover",
     "opencode_list_models",
     "opencode_model_settings",
-    "opencode_manage_provider",
     "opencode_reply_interaction",
     "opencode_worktree_control",
     "delegate_spawn",
@@ -107,13 +105,6 @@ SERVER_INSTRUCTIONS = (
     "If that model hits a rate limit or fails, STOP automatic retries, call `opencode_list_models` (which returns "
     "the active `default_model` and configured top-3 `fallback_models`), and ask the user via `ask_question` "
     "which alternative model to use. "
-    "To add a direct API key into the OpenCode harness, use `opencode_manage_provider` (prefer `open_portal` for "
-    "a local 127.0.0.1 masked browser form so keys never enter chat, or `verify_cli` after CLI setup). Before any "
-    "add action, tell the user upfront that OpenCode will confirm receipt via `opencode auth list --format json` "
-    "and send one short test prompt (`Reply with exactly: OK`) to the new model with `opencode run` (uses a few "
-    "tokens). If the add fails (`ok: false`), report `error` verbatim and do not ask about a default model. Once "
-    "validation succeeds (`ask_set_default: true`), immediately ask the user via `ask_question` whether to set the "
-    "new model as the default. "
     "If a tool returns `status: \"needs_input\"` with a `pending_interaction`, ask the user via `ask_question` "
     "(or chat) and call `opencode_reply_interaction` to submit the reply and resume the paused turn. "
     "On `scope_violation`, `verification_failed`, `failed`, or `lease_conflict`, STOP automated retries and surface "
@@ -443,7 +434,6 @@ class _ToolToggleController:
                 "delegate_await",
                 "delegate_abort",
                 "opencode_model_settings",
-                "opencode_manage_provider",
             ):
                 if name in self._specs:
                     fn, kwargs = self._specs[name]
@@ -1046,39 +1036,11 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
         except ValidationError as exc:
             return _tool_result({"error": str(exc)}, is_error=True)
 
-    async def opencode_manage_provider(
-        action: Literal["list", "open_portal", "import_env", "verify_cli"] = "list",
-        provider_id: str | None = None,
-        env_var: str | None = None,
-        label: str | None = None,
-        directory: str | None = None,
-        wait_timeout_s: float = 300.0,
-        open_browser: bool = True,
-        model_id: str | None = None,
-        ctx: Context | None = None,
-    ) -> CallToolResult:
-        capture_session(ctx)
-        try:
-            res: ProviderManageResult = await service.manage_provider(
-                action,
-                provider_id=provider_id,
-                env_var=env_var,
-                label=label,
-                directory=directory,
-                wait_timeout_s=wait_timeout_s,
-                open_browser=open_browser,
-                model_id=model_id,
-            )
-            return _tool_result(res.model_dump(), is_error=(not res.ok and not res.cancelled))
-        except (ValidationError, DaemonStartupError, OpenCodeHTTPError) as exc:
-            return _tool_result({"error": str(exc)}, is_error=True)
-
     specs = _delegation_tool_specs_from_callables(
         delegate_build=delegate_build,
         delegate_discover=delegate_discover,
         opencode_list_models=opencode_list_models,
         opencode_model_settings=opencode_model_settings,
-        opencode_manage_provider=opencode_manage_provider,
         opencode_reply_interaction=opencode_reply_interaction,
         opencode_worktree_control=opencode_worktree_control,
         delegate_spawn=delegate_spawn,
@@ -1172,7 +1134,6 @@ def _delegation_tool_specs_from_callables(
     opencode_reply_interaction: Callable[..., Any],
     opencode_worktree_control: Callable[..., Any] | None = None,
     opencode_model_settings: Callable[..., Any] | None = None,
-    opencode_manage_provider: Callable[..., Any] | None = None,
     delegate_spawn: Callable[..., Any] | None = None,
     delegate_status: Callable[..., Any] | None = None,
     delegate_await: Callable[..., Any] | None = None,
@@ -1352,32 +1313,6 @@ def _delegation_tool_specs_from_callables(
                 ),
             },
         )
-    if opencode_manage_provider is not None:
-        specs["opencode_manage_provider"] = (
-            opencode_manage_provider,
-            {
-                "name": "opencode_manage_provider",
-                "title": "Onboard Direct API Providers in OpenCode Harness",
-                "description": (
-                    "List providers (`action='list'`), launch an ephemeral local-only `127.0.0.1` masked web form "
-                    "(`action='open_portal'`) so API keys go directly to OpenCode without entering chat, import "
-                    "from a local env var (`action='import_env'`), or verify keys added via OpenCode CLI "
-                    "(`action='verify_cli'`). Optional `model_id` selects the model for the validation prompt. "
-                    "Before calling any add action, tell the user upfront that OpenCode will confirm receipt via "
-                    "`opencode auth list --format json` and send one short test prompt (`Reply with exactly: OK`) "
-                    "with `opencode run` to verify the key works (uses a few tokens). On failure (`ok: false`), "
-                    "report `error` verbatim (already redacted) and never ask about setting a default model. When "
-                    "`ask_set_default` is true, immediately ask the user via `ask_question` whether to set the "
-                    "newly connected model as default."
-                ),
-                "annotations": ToolAnnotations(
-                    read_only_hint=False,
-                    destructive_hint=False,
-                    idempotent_hint=False,
-                    open_world_hint=True,
-                ),
-            },
-        )
     if delegate_abort is not None:
         specs["delegate_abort"] = (
             delegate_abort,
@@ -1402,7 +1337,7 @@ def _delegation_tool_specs_from_callables(
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the MCP server over stdio, or dispatch CLI control subcommands."""
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] in {"status", "enable", "disable", "update", "config", "api"}:
+    if args and args[0] in {"status", "enable", "disable", "update", "config"}:
         from . import cli
 
         rc = cli.main(args)
@@ -1413,7 +1348,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args = args[1:]
     if args:
         print(
-            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable|update]",
+            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable|update|config]",
             file=sys.stderr,
         )
         raise SystemExit(2)

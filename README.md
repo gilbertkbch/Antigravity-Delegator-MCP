@@ -1,7 +1,7 @@
 <div align="center">
 
 <h1>Antigravity-Delegator-MCP</h1>
-<h2>AGY commands: /opencode-delegation &bull; /opencode-delegator-off &bull; /opencode-add-api &bull; /opencode-models</h2>
+<h2>AGY commands: /opencode-delegation &bull; /opencode-delegator-off &bull; /opencode-models</h2>
 
 <h3><em>Cut Antigravity Tokens Usage by Delegating to Opencode Executor</em></h3>
 <h3><em>Added Executor Scope &amp; Token Governance</em></h3>
@@ -127,7 +127,6 @@ flowchart TB
 
 - **`/opencode-delegation`** — the standalone skill at [`skills/antigravity-delegation-mcp/SKILL.md`](skills/antigravity-delegation-mcp/SKILL.md) (frontmatter keeps `name: opencode-delegation` so the `/opencode-delegation` command continues to work). Its Step 0 auto-enable is conditional: it only calls `opencode_server_control(action="enable")` (plus `agy plugin enable antigravity-delegation-mcp` if the companion plugin is disabled) when the `delegate_build` / `delegate_discover` tools are missing/disabled or when the user explicitly asks to turn delegation on. When toggled on, it replies with the exact wording: `Opencode delegate has been successfully turned on.` It does not re-enable when the delegation tools are already enabled and available.
 - **`/opencode-delegator-off`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md). It calls `opencode_server_control(action="disable")`, disables the plugin with `agy plugin disable antigravity-delegation-mcp` (or `agy-opencode disable`), and replies with `Opencode delegate has been successfully turned off.`
-- **`/opencode-add-api`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-add-api/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-add-api/SKILL.md). Opens a local-only (`127.0.0.1`) masked browser form (or guides OpenCode CLI `opencode auth login`) to add a Direct API key directly into the OpenCode harness without the key ever entering chat or leaving your computer. Every add path first tells the user upfront that OpenCode will confirm receipt via `opencode auth list --format json` and send one short test prompt (`Reply with exactly: OK`) to the new model with `opencode run` (uses a few tokens); on failure the key is rolled back and the agent reports the redacted `error` verbatim and never asks about a default model. On success it asks via `ask_question` whether to set the newly connected model as your default.
 - **`/opencode-models`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md). Inspects live models and lets you customize your default delegation model and top-3 fallback alternatives (persisted in `~/.gemini/config/antigravity-delegation-mcp-settings.json`, hot-reloaded with zero restart).
 
 Equivalent CLI controls are available through both `agy-opencode` and `agy-opencode-mcp`:
@@ -136,9 +135,8 @@ Equivalent CLI controls are available through both `agy-opencode` and `agy-openc
 agy-opencode status [--json]            # show enabled state, state file, PID file, and PID liveness
 agy-opencode enable                     # persist enabled=true and run `agy plugin enable antigravity-delegation-mcp`
 agy-opencode disable                    # persist enabled=false, clean up daemon PID, disable the plugin
-agy-opencode api list|add [--model ID]  # list or add Direct API providers via local 127.0.0.1 form or OpenCode CLI (receipt + test prompt)
 agy-opencode config show|set-default|set-fallbacks|reset
-agy-opencode-mcp status|enable|disable|update|config|api
+agy-opencode-mcp status|enable|disable|update|config
 ```
 
 The toggle is persisted in `~/.gemini/config/agy-opencode-state.json` (override with `DELEGATION_STATE_FILE`).
@@ -153,7 +151,7 @@ OpenCode lives behind the `HarnessAdapter` seam (`src/agy_opencode_mcp/harness/a
 
 - **If NO OpenCode is detected on your machine:** `setup.py` automatically downloads and SHA-512 verifies the latest supported OpenCode binary (**v2.6.7**, read from `[tool.agy_opencode_mcp].supported_opencode_version` in [`pyproject.toml`](pyproject.toml)) using pure Python (zero Node.js/npm required; supports Windows, macOS, and Linux) into `~/.gemini/runtime/antigravity-delegation-mcp/opencode/`, and stores its path in `~/.gemini/config/antigravity-delegation-mcp-settings.json`.
 - **If OpenCode is ALREADY installed on your machine:** `setup.py` does **not** install a duplicate copy; it stores the detected binary location so the patcher can update it, and runs the patcher check on first installation to verify it meets the latest supported version (**v2.6.7**).
-- **Shared global OpenCode profile:** Both managed and user-installed OpenCode binaries share `~/.config/opencode` and `~/.local/share/opencode` so existing credentials work seamlessly. Use `/opencode-add-api` (or `agy-opencode api add`) anytime to add a direct API key via a local-only `127.0.0.1` masked browser form.
+- **Shared global OpenCode profile & API keys:** Both managed and user-installed OpenCode binaries share `~/.config/opencode` and `~/.local/share/opencode` so existing credentials work seamlessly. If an API key needs to be added, do so directly in OpenCode using the `opencode` command (for example, run `opencode auth login` or launch `opencode` and use `/connect`).
 
 ### 2. Initiate Git Repo in Your Working Directory
 
@@ -285,7 +283,6 @@ Examples: `agy-opencode update --check --json`, `agy-opencode update --ui cli --
 | `delegate_discover` | Run isolated, read-only codebase exploration (permission-enforced, asserts zero working-tree mutations). |
 | `opencode_list_models` | List available OpenCode models and providers alongside the active `default_model` and configured top-3 `fallback_models`. |
 | `opencode_model_settings` | Read (`get`), customize (`set`), or `reset` the persisted default delegation model and top-3 fallback alternatives (hot-reloaded immediately without restart). |
-| `opencode_manage_provider` | Onboard Direct API providers inside the OpenCode harness (`list`, local-only `127.0.0.1` masked web form `open_portal`, local `import_env`, or `verify_cli` after CLI setup; optional `model_id` for the test prompt). Every add confirms receipt via `opencode auth list --format json`, sends one short `Reply with exactly: OK` test prompt with `opencode run`, rolls back on failure and reports the redacted `error`; on success prompts whether to set the newly connected model as default. The agent must tell the user upfront about the test prompt and never ask about a default on failure. |
 | `opencode_server_control` | Check daemon `status` (targeted `daemon` + all pooled `daemons`), force `restart_daemon` (restarts the `opencode.exe` daemon, not the MCP server), `abort` a running `session_id`, toggle delegation tools with `enable` / `disable` (`scope="session"` default or `"global"`), check for updates with `check_updates`, or apply updates with `patch` (`ui="auto"\|"window"\|"elicitation"`, `components`, `dry_run`, `confirm`). |
 | `opencode_reply_interaction` | Submit a user's reply (or cancellation) to a pending OpenCode `permission` or `form` interaction surfaced via `status: "needs_input"` and resume the paused turn (synchronous turns or background workers; `wait=False` default, `wait=True` blocks until the worker finishes or pauses again). |
 | `opencode_worktree_control` | `list`, `diff`, `merge` (`strategy="merge"\|"squash"\|"cherry-pick"`), or `cleanup` managed per-lane Git worktrees under `<git-common-dir>/antigravity-delegation-mcp-worktrees/`. |

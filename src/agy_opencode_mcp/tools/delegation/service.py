@@ -23,7 +23,6 @@ from ...contract.models import (
     ModelSettingsResult,
     ModelSpec,
     PendingInteraction,
-    ProviderManageResult,
     ServerControlResult,
     TargetFiles,
     TurnTelemetry,
@@ -44,10 +43,8 @@ from ...contract.validate import (
 )
 from ...daemon.http_client import OpenCodeClient, OpenCodeHTTPError, extract_model_identity
 from ...daemon.manager import DaemonManager, DaemonPool, DaemonStartupError, coerce_daemon_pool
-from ...harness.adapter import CustomProviderSpec, HarnessAdapter
-from ...harness.cli_probe import VALIDATION_NOTICE
+from ...harness.adapter import HarnessAdapter
 from ...harness.opencode import OpenCodeHarnessAdapter
-from ...harness.portal import DirectApiPortalServer
 from ...settings import (
     load_settings,
     reset_model_settings as _reset_model_settings,
@@ -744,197 +741,6 @@ class DelegationService:
             ),
             message=msg,
         )
-
-    async def manage_provider(
-        self,
-        action: Literal["list", "open_portal", "import_env", "verify_cli"] = "list",
-        *,
-        provider_id: str | None = None,
-        env_var: str | None = None,
-        label: str | None = None,
-        directory: str | None = None,
-        wait_timeout_s: float = 300.0,
-        open_browser: bool = True,
-        model_id: str | None = None,
-        baseline_credential_ids: frozenset[str] | None = None,
-    ) -> ProviderManageResult:
-        """Inspect or onboard Direct API providers inside the active harness without leaking secrets."""
-        target_dir = Path(directory).expanduser().resolve() if directory else self.config.default_directory
-
-        if action == "list":
-            providers = await self.harness.list_providers(directory=target_dir)
-            return ProviderManageResult(
-                action="list",
-                ok=True,
-                harness=self.harness.name,
-                providers=[p.to_dict() for p in providers],
-                message=f"Found {len(providers)} provider integration(s) in {self.harness.name}.",
-            )
-
-        if action == "import_env":
-            if not provider_id or not provider_id.strip():
-                raise ValidationError("`provider_id` is required for action='import_env'.")
-            if not env_var or not env_var.strip():
-                raise ValidationError("`env_var` is required for action='import_env'.")
-            secret = (os.environ.get(env_var.strip()) or "").strip()
-            if not secret:
-                return ProviderManageResult(
-                    action="import_env",
-                    ok=False,
-                    harness=self.harness.name,
-                    provider_id=provider_id.strip(),
-                    error=f"Environment variable `{env_var.strip()}` is not set or is empty.",
-                    validation_notice=VALIDATION_NOTICE,
-                )
-            res = await self.harness.connect_provider_key(
-                provider_id.strip(),
-                secret,
-                label=label,
-                directory=target_dir,
-                model_id=model_id,
-            )
-            return ProviderManageResult(
-                action="import_env",
-                ok=res.ok,
-                harness=self.harness.name,
-                provider_id=res.provider_id,
-                provider_name=res.provider_name,
-                added_models=[dict(m) for m in res.added_models],
-                recommended_default=dict(res.recommended_default) if res.recommended_default else None,
-                ask_set_default=res.ask_set_default,
-                message=res.message,
-                error=res.error,
-                auth_confirmed=res.auth_confirmed,
-                validation=dict(res.validation) if res.validation is not None else None,
-                validation_notice=VALIDATION_NOTICE,
-            )
-
-        if action == "verify_cli":
-            verify_fn = getattr(self.harness, "verify_cli_providers", None)
-            if not callable(verify_fn):
-                raise ValidationError(
-                    f"Harness `{self.harness.name}` does not support CLI provider verification."
-                )
-            res = await verify_fn(
-                provider_id=provider_id,
-                directory=target_dir,
-                model_id=model_id,
-                baseline_credential_ids=baseline_credential_ids,
-            )
-            return ProviderManageResult(
-                action="verify_cli",
-                ok=res.ok,
-                harness=self.harness.name,
-                provider_id=res.provider_id,
-                provider_name=res.provider_name,
-                added_models=[dict(m) for m in res.added_models],
-                recommended_default=dict(res.recommended_default) if res.recommended_default else None,
-                ask_set_default=res.ask_set_default,
-                message=res.message,
-                error=res.error,
-                auth_confirmed=res.auth_confirmed,
-                validation=dict(res.validation) if res.validation is not None else None,
-                validation_notice=VALIDATION_NOTICE,
-            )
-
-        if action == "open_portal":
-            providers = await self.harness.list_providers(directory=target_dir)
-            loop = asyncio.get_running_loop()
-
-            def _connect_builtin_sync(pid: str, key: str, lbl: str | None) -> Any:
-                fut = asyncio.run_coroutine_threadsafe(
-                    self.harness.connect_provider_key(
-                        pid, key, label=lbl, directory=target_dir, model_id=model_id
-                    ),
-                    loop,
-                )
-                return fut.result(timeout=240.0)
-
-            def _configure_custom_sync(spec: CustomProviderSpec) -> Any:
-                fut = asyncio.run_coroutine_threadsafe(
-                    self.harness.configure_custom_provider(
-                        spec, directory=target_dir, model_id=model_id
-                    ),
-                    loop,
-                )
-                return fut.result(timeout=240.0)
-
-            portal = DirectApiPortalServer(
-                providers=providers,
-                on_connect_builtin=_connect_builtin_sync,
-                on_configure_custom=_configure_custom_sync,
-            )
-            portal_url = portal.start()
-            browser_opened = portal.open_browser() if open_browser else False
-            try:
-                res = await asyncio.to_thread(portal.wait, max(1.0, float(wait_timeout_s)))
-            finally:
-                portal.stop()
-
-            if portal.cancelled:
-                return ProviderManageResult(
-                    action="open_portal",
-                    ok=False,
-                    harness=self.harness.name,
-                    portal_url=portal_url,
-                    browser_opened=browser_opened,
-                    cancelled=True,
-                    validation_notice=VALIDATION_NOTICE,
-                    message="Direct API setup was cancelled by the user.",
-                )
-            if res is None:
-                last_failure = portal.last_failure
-                if last_failure is not None:
-                    return ProviderManageResult(
-                        action="open_portal",
-                        ok=False,
-                        harness=self.harness.name,
-                        provider_id=last_failure.provider_id or None,
-                        provider_name=last_failure.provider_name or None,
-                        portal_url=portal_url,
-                        browser_opened=browser_opened,
-                        timed_out=True,
-                        validation_notice=VALIDATION_NOTICE,
-                        message=(
-                            "Timed out waiting for a valid Direct API submission; the last attempt "
-                            "was rejected and not added."
-                        ),
-                        error=last_failure.error or "Last Direct API submission was rejected.",
-                        auth_confirmed=last_failure.auth_confirmed,
-                        validation=(
-                            dict(last_failure.validation) if last_failure.validation is not None else None
-                        ),
-                    )
-                return ProviderManageResult(
-                    action="open_portal",
-                    ok=False,
-                    harness=self.harness.name,
-                    portal_url=portal_url,
-                    browser_opened=browser_opened,
-                    timed_out=True,
-                    validation_notice=VALIDATION_NOTICE,
-                    message="Timed out waiting for Direct API submission in the local browser form.",
-                    error="Portal timed out before submission.",
-                )
-            return ProviderManageResult(
-                action="open_portal",
-                ok=res.ok,
-                harness=self.harness.name,
-                provider_id=res.provider_id,
-                provider_name=res.provider_name,
-                added_models=[dict(m) for m in res.added_models],
-                recommended_default=dict(res.recommended_default) if res.recommended_default else None,
-                ask_set_default=res.ask_set_default,
-                portal_url=portal_url,
-                browser_opened=browser_opened,
-                message=res.message,
-                error=res.error,
-                auth_confirmed=res.auth_confirmed,
-                validation=dict(res.validation) if res.validation is not None else None,
-                validation_notice=VALIDATION_NOTICE,
-            )
-
-        raise ValidationError(f"Unknown provider action: {action!r}.")
 
     async def server_control(
         self,
