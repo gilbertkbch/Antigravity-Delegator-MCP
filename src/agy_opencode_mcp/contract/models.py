@@ -218,6 +218,9 @@ class ProviderManageResult(BaseModel):
     timed_out: bool = False
     message: str = ""
     error: str | None = None
+    auth_confirmed: bool | None = None
+    validation: dict[str, Any] | None = None
+    validation_notice: str = ""
 
 
 class DaemonStatus(BaseModel):

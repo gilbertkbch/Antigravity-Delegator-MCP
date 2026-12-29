@@ -18,6 +18,7 @@ from agy_opencode_mcp.contract.validate import _default_model_spec
 from agy_opencode_mcp.daemon.http_client import OpenCodeClient
 from agy_opencode_mcp.daemon.manager import DaemonPool
 from agy_opencode_mcp.harness.adapter import CustomProviderSpec, ProviderConnectResult, ProviderInfo
+from agy_opencode_mcp.harness.cli_probe import CliResult, OpenCodeCliProbe
 from agy_opencode_mcp.harness.opencode import OpenCodeHarnessAdapter
 from agy_opencode_mcp.harness.runtime import (
     detect_existing_opencode,
@@ -89,6 +90,35 @@ def test_detect_existing_opencode_prefers_stored_location_and_distinguishes_mana
 # ---------------------------------------------------------------------------
 
 
+def _fake_cli_probe(*auth_ids: str) -> OpenCodeCliProbe:
+    """In-memory OpenCodeCliProbe that never spawns a real `opencode` process."""
+    entries = [
+        {
+            "id": pid,
+            "name": pid.title(),
+            "connections": [
+                {"type": "credential", "id": f"cred_{pid}", "label": pid, "method": "key"}
+            ],
+        }
+        for pid in (auth_ids or ("deepseek", "my-gateway"))
+    ]
+
+    def runner(argv: Any, timeout_s: float, extra_env: Any, cwd: Any) -> CliResult:
+        args = [str(a) for a in argv]
+        if args[1:3] == ["auth", "list"]:
+            return CliResult(returncode=0, stdout=json.dumps(entries), stderr="")
+        if args[1:2] == ["models"]:
+            lines = [f"{pid}/model" for pid in (auth_ids or ("deepseek", "my-gateway"))]
+            return CliResult(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
+        if args[1:2] == ["run"]:
+            return CliResult(returncode=0, stdout="OK\n", stderr="> build\n")
+        if args[1:3] == ["auth", "logout"]:
+            return CliResult(returncode=0, stdout="", stderr="")
+        return CliResult(returncode=1, stdout="", stderr="unexpected fake CLI command")
+
+    return OpenCodeCliProbe(lambda: "opencode", runner=runner)
+
+
 class _FakeClient:
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, dict[str, Any] | None]] = []
@@ -133,7 +163,9 @@ async def test_opencode_harness_adapter_connect_builtin_and_redact_secret_on_err
     cfg = ServerConfig.from_env(tmp_path)
     pool = DaemonPool(cfg)
     fake_client = _FakeClient()
-    adapter = OpenCodeHarnessAdapter(pool, fake_client, cfg)  # type: ignore[arg-type]
+    adapter = OpenCodeHarnessAdapter(  # type: ignore[arg-type]
+        pool, fake_client, cfg, cli_probe=_fake_cli_probe()
+    )
 
     providers = await adapter.list_providers(directory=tmp_path)
     assert any(p.id == "deepseek" for p in providers)
@@ -165,7 +197,9 @@ async def test_opencode_harness_adapter_custom_provider_writes_shared_config_and
     oc_config.parent.mkdir(parents=True)
     oc_config.write_text('// existing comment\n{"model": "opencode/deepseek-v4.1-flash-free"}\n', encoding="utf-8")
 
-    adapter = OpenCodeHarnessAdapter(pool, fake_client, cfg, opencode_config_path=oc_config)  # type: ignore[arg-type]
+    adapter = OpenCodeHarnessAdapter(  # type: ignore[arg-type]
+        pool, fake_client, cfg, opencode_config_path=oc_config, cli_probe=_fake_cli_probe()
+    )
     secret = "sk-custom-endpoint-xyz"
     res = await adapter.configure_custom_provider(
         CustomProviderSpec(
@@ -256,7 +290,9 @@ async def test_service_manage_provider_import_env_and_verify_cli(
     cfg = ServerConfig.from_env(tmp_path)
     pool = DaemonPool(cfg)
     fake_client = _FakeClient()
-    harness = OpenCodeHarnessAdapter(pool, fake_client, cfg)  # type: ignore[arg-type]
+    harness = OpenCodeHarnessAdapter(  # type: ignore[arg-type]
+        pool, fake_client, cfg, cli_probe=_fake_cli_probe()
+    )
     service = DelegationService(cfg, pool, fake_client, harness=harness)  # type: ignore[arg-type]
 
     res = await service.manage_provider(

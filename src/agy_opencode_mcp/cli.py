@@ -142,6 +142,13 @@ def _build_patcher(config: ServerConfig) -> Any:
     )
 
 
+def _build_cli_probe(config: ServerConfig) -> Any:
+    from .daemon.manager import resolve_opencode_binary
+    from .harness.cli_probe import OpenCodeCliProbe
+
+    return OpenCodeCliProbe(lambda: resolve_opencode_binary(config.opencode_bin))
+
+
 def _make_cli_interactor(*, json_output: bool) -> CliApprovalInteractor:
     if json_output:
         # Keep stdout machine-readable when --json is combined with an interactive CLI prompt.
@@ -288,12 +295,14 @@ def _run_api(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     import asyncio
     from .daemon.http_client import OpenCodeClient
     from .daemon.manager import DaemonPool, resolve_opencode_binary
+    from .harness.cli_probe import VALIDATION_NOTICE
     from .settings import update_model_settings
     from .tools.delegation.service import DelegationService
 
     cfg = ServerConfig.from_env()
     action = getattr(args, "api_action", None) or "list"
     json_output = bool(getattr(args, "json_output", False))
+    model_id = getattr(args, "model", None)
 
     async def _exec() -> dict[str, Any]:
         pool = DaemonPool(cfg)
@@ -304,8 +313,24 @@ def _run_api(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 res = await service.manage_provider("list")
                 return {"command": "api", "action": "list", **res.model_dump()}
 
+            if not json_output:
+                print(VALIDATION_NOTICE)
+
             mode = getattr(args, "mode", "portal")
             if mode == "cli":
+                baseline: frozenset[str] = frozenset()
+                try:
+                    entries = _build_cli_probe(cfg).auth_list()
+                    baseline = frozenset(
+                        cid for entry in entries for cid in entry.credential_ids if cid
+                    )
+                except Exception as exc:
+                    return {
+                        "command": "api",
+                        "action": "add",
+                        "ok": False,
+                        "error": f"Could not snapshot OpenCode credentials before CLI login: {exc}",
+                    }
                 if not json_output:
                     print(
                         "Launching OpenCode CLI (`opencode auth login`) so you can add your "
@@ -316,12 +341,15 @@ def _run_api(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                 res = await service.manage_provider(
                     "verify_cli",
                     provider_id=getattr(args, "provider", None),
+                    model_id=model_id,
+                    baseline_credential_ids=baseline,
                 )
             elif getattr(args, "from_env", None):
                 res = await service.manage_provider(
                     "import_env",
                     provider_id=getattr(args, "provider", None),
                     env_var=args.from_env,
+                    model_id=model_id,
                 )
             else:
                 if not json_output:
@@ -334,6 +362,7 @@ def _run_api(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                     "open_portal",
                     wait_timeout_s=float(getattr(args, "timeout", 300)),
                     open_browser=not bool(getattr(args, "no_browser", False)),
+                    model_id=model_id,
                 )
 
             payload = {"command": "api", "action": "add", **res.model_dump()}
@@ -469,6 +498,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Onboarding surface: local 127.0.0.1 masked form ('portal', default) or OpenCode CLI ('cli').",
     )
     api_add.add_argument("--provider", help="Provider ID (for --from-env or --mode cli filtering)")
+    api_add.add_argument(
+        "--model",
+        dest="model",
+        help="Model ID to use for the validation test prompt (defaults to the first live model)",
+    )
     api_add.add_argument("--from-env", dest="from_env", help="Import key directly from a local env var name")
     api_add.add_argument("--timeout", type=int, default=300, help="Portal wait timeout in seconds (default: 300)")
     api_add.add_argument("--no-browser", action="store_true", dest="no_browser", help="Do not auto-open browser")

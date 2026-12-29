@@ -59,6 +59,8 @@ class ProviderConnectResult:
     ask_set_default: bool = False
     message: str = ""
     error: str | None = None
+    auth_confirmed: bool | None = None
+    validation: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +76,8 @@ class ProviderConnectResult:
             "ask_set_default": self.ask_set_default,
             "message": self.message,
             "error": self.error,
+            "auth_confirmed": self.auth_confirmed,
+            "validation": dict(self.validation) if self.validation is not None else None,
         }
 
 

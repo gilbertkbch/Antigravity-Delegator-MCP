@@ -151,6 +151,7 @@ def _render_portal_html(
   }}
   .status.ok {{ display: block; background: rgba(34, 197, 94, 0.14); border: 1px solid var(--ok); }}
   .status.err {{ display: block; background: rgba(239, 68, 68, 0.14); border: 1px solid var(--err); }}
+  .status.pending {{ display: block; background: rgba(56, 189, 248, 0.14); border: 1px solid var(--accent); }}
   .hidden {{ display: none; }}
 </style>
 </head>
@@ -161,6 +162,10 @@ def _render_portal_html(
     <p class="note">
       Paste your API key below. It is sent directly to your local OpenCode harness and
       never enters Antigravity chat transcripts or leaves this computer.
+      Before the key is accepted, OpenCode will confirm receipt of the credential with
+      <code>opencode auth list</code> and send one short test prompt
+      (<code>Reply with exactly: OK</code>) to the new model with <code>opencode run</code>
+      to check the key works (uses a few tokens).
     </p>
 
     <div class="tabs">
@@ -194,7 +199,7 @@ def _render_portal_html(
       </div>
 
       <div class="actions">
-        <button type="submit" id="submit-btn" class="btn-primary">Connect &amp; Verify in OpenCode</button>
+        <button type="submit" id="submit-btn" class="btn-primary">Connect, Test &amp; Verify</button>
         <button type="button" class="btn-secondary" onclick="cancelFlow()">Cancel</button>
       </div>
     </form>
@@ -228,6 +233,9 @@ document.getElementById("api-form").addEventListener("submit", async (evt) => {{
   evt.preventDefault();
   const btn = document.getElementById("submit-btn");
   btn.disabled = true;
+  const box = document.getElementById("status-box");
+  box.className = "status pending";
+  box.textContent = "Connecting and sending test prompt…";
   const apiKey = document.getElementById("api-key").value;
   let payload;
   if (mode === "builtin") {{
@@ -288,6 +296,7 @@ class DirectApiPortalServer:
         self.token = secrets.token_urlsafe(32)
         self._done = threading.Event()
         self._result: ProviderConnectResult | None = None
+        self._last_failure: ProviderConnectResult | None = None
         self._cancelled = False
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -310,6 +319,11 @@ class DirectApiPortalServer:
     @property
     def cancelled(self) -> bool:
         return self._cancelled
+
+    @property
+    def last_failure(self) -> ProviderConnectResult | None:
+        """Most recent rejected submission (e.g. failed key validation), never holds secrets."""
+        return self._last_failure
 
     def start(self) -> str:
         """Start the loopback server on an ephemeral port and return the tokenized URL."""
@@ -419,6 +433,8 @@ class DirectApiPortalServer:
                 if result.ok:
                     outer._result = result
                     outer._done.set()
+                else:
+                    outer._last_failure = result
                 self._send_json(
                     HTTPStatus.OK if result.ok else HTTPStatus.BAD_REQUEST,
                     safe_payload,

@@ -89,8 +89,13 @@ EXPECTED_TOOL_META: dict[str, dict[str, Any]] = {
             "List providers (`action='list'`), launch an ephemeral local-only `127.0.0.1` masked web form "
             "(`action='open_portal'`) so API keys go directly to OpenCode without entering chat, import "
             "from a local env var (`action='import_env'`), or verify keys added via OpenCode CLI "
-            "(`action='verify_cli'`). When `ask_set_default` is true, immediately ask the user via "
-            "`ask_question` whether to set the newly connected model as default."
+            "(`action='verify_cli'`). Optional `model_id` selects the model for the validation prompt. "
+            "Before calling any add action, tell the user upfront that OpenCode will confirm receipt via "
+            "`opencode auth list --format json` and send one short test prompt (`Reply with exactly: OK`) "
+            "with `opencode run` to verify the key works (uses a few tokens). On failure (`ok: false`), "
+            "report `error` verbatim (already redacted) and never ask about setting a default model. When "
+            "`ask_set_default` is true, immediately ask the user via `ask_question` whether to set the "
+            "newly connected model as default."
         ),
         "annotations": (False, False, False, True),
     },

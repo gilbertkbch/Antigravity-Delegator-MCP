@@ -108,9 +108,12 @@ SERVER_INSTRUCTIONS = (
     "the active `default_model` and configured top-3 `fallback_models`), and ask the user via `ask_question` "
     "which alternative model to use. "
     "To add a direct API key into the OpenCode harness, use `opencode_manage_provider` (prefer `open_portal` for "
-    "a local 127.0.0.1 masked browser form so keys never enter chat, or `verify_cli` after CLI setup) and, once "
-    "live models are confirmed (`ask_set_default: true`), immediately ask the user via `ask_question` whether to "
-    "set the new model as the default. "
+    "a local 127.0.0.1 masked browser form so keys never enter chat, or `verify_cli` after CLI setup). Before any "
+    "add action, tell the user upfront that OpenCode will confirm receipt via `opencode auth list --format json` "
+    "and send one short test prompt (`Reply with exactly: OK`) to the new model with `opencode run` (uses a few "
+    "tokens). If the add fails (`ok: false`), report `error` verbatim and do not ask about a default model. Once "
+    "validation succeeds (`ask_set_default: true`), immediately ask the user via `ask_question` whether to set the "
+    "new model as the default. "
     "If a tool returns `status: \"needs_input\"` with a `pending_interaction`, ask the user via `ask_question` "
     "(or chat) and call `opencode_reply_interaction` to submit the reply and resume the paused turn. "
     "On `scope_violation`, `verification_failed`, `failed`, or `lease_conflict`, STOP automated retries and surface "
@@ -1051,6 +1054,7 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
         directory: str | None = None,
         wait_timeout_s: float = 300.0,
         open_browser: bool = True,
+        model_id: str | None = None,
         ctx: Context | None = None,
     ) -> CallToolResult:
         capture_session(ctx)
@@ -1063,6 +1067,7 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
                 directory=directory,
                 wait_timeout_s=wait_timeout_s,
                 open_browser=open_browser,
+                model_id=model_id,
             )
             return _tool_result(res.model_dump(), is_error=(not res.ok and not res.cancelled))
         except (ValidationError, DaemonStartupError, OpenCodeHTTPError) as exc:
@@ -1357,8 +1362,13 @@ def _delegation_tool_specs_from_callables(
                     "List providers (`action='list'`), launch an ephemeral local-only `127.0.0.1` masked web form "
                     "(`action='open_portal'`) so API keys go directly to OpenCode without entering chat, import "
                     "from a local env var (`action='import_env'`), or verify keys added via OpenCode CLI "
-                    "(`action='verify_cli'`). When `ask_set_default` is true, immediately ask the user via "
-                    "`ask_question` whether to set the newly connected model as default."
+                    "(`action='verify_cli'`). Optional `model_id` selects the model for the validation prompt. "
+                    "Before calling any add action, tell the user upfront that OpenCode will confirm receipt via "
+                    "`opencode auth list --format json` and send one short test prompt (`Reply with exactly: OK`) "
+                    "with `opencode run` to verify the key works (uses a few tokens). On failure (`ok: false`), "
+                    "report `error` verbatim (already redacted) and never ask about setting a default model. When "
+                    "`ask_set_default` is true, immediately ask the user via `ask_question` whether to set the "
+                    "newly connected model as default."
                 ),
                 "annotations": ToolAnnotations(
                     read_only_hint=False,
