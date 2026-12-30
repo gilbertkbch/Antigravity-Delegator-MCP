@@ -195,6 +195,9 @@ class ModelSettingsResult(BaseModel):
     fallback_models: list[dict[str, str]] = Field(default_factory=list)
     settings_file: str = ""
     opencode_location: dict[str, Any] | None = None
+    active_cooldowns: list[dict[str, Any]] = Field(default_factory=list)
+    next_available_model: dict[str, str] | None = None
+    all_models_on_cooldown: bool = False
     message: str = ""
 
 
@@ -275,6 +278,9 @@ class ServerControlResult(BaseModel):
     message: str = ""
     delegator_enabled: bool = True
     updates_available: dict[str, Any] | None = None
+    active_cooldowns: list[dict[str, Any]] = Field(default_factory=list)
+    next_available_model: dict[str, str] | None = None
+    all_models_on_cooldown: bool = False
 
 
 WorkerState = Literal[

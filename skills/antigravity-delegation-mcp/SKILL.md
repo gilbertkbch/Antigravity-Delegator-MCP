@@ -34,6 +34,7 @@ Do not call `opencode_server_control` with `action="enable"` when the delegation
 
 ## Model Selection & Automatic Rate-Limit Fallback
 
+- **Option A — pre-query readiness check**: Before drafting a `delegate_build`, `delegate_discover`, or `delegate_spawn` work order, call `opencode_model_settings(action="get")` first and inspect `active_cooldowns`, `next_available_model`, and `all_models_on_cooldown` (UTC cooldown times). If `all_models_on_cooldown` is true, do not draft or dispatch the delegation payload; handle the work inline in Antigravity until the earliest UTC `retry_at` window expires, or until the user updates models. If `next_available_model` is non-null, proceed with `delegate_*` and omit `model`; the server skips cooled-down models and keeps the complete configured #1 → #2 → #3 fallback cascading.
 - **Default model**: Omit `model` by default so the MCP server uses the user's configured default model (initial default: `opencode/deepseek-v4.1-flash-free`, hot-reloaded from `~/.gemini/config/antigravity-delegation-mcp-settings.json` and customizable via `/opencode-models`, `opencode_model_settings`, `agy-opencode config setup`, or the installer/patcher).
 - **Automatic reasoning variant**: omit `variant` (or leave it at `default`) and the server selects the model's `high` reasoning variant when it is advertised, otherwise the model default. Set `variant` explicitly (`low`/`high`/`max`/`thinking`) only to override.
 - **Automatic fallback & AGY handoff on out-of-tokens, rate-limit, or model/provider error**:

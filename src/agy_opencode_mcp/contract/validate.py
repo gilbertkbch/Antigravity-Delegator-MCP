@@ -64,6 +64,7 @@ class ValidatedBuildOrder:
     worktree_id: str | None = None
     worktree_path: Path | None = None
     branch_name: str | None = None
+    explicit_model: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,7 @@ class ValidatedDiscoverOrder:
     limits: LimitsSpec
     canonical_root: Path | None = None
     common_dir: Path | None = None
+    explicit_model: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +399,7 @@ async def validate_build_order(
         config,
     )
     eff_model = await _resolve_model(model, config, client, canonical_root)
+    explicit_model = bool(model is not None and (str(model.provider or "").strip() or str(model.id or "").strip()))
 
     return ValidatedBuildOrder(
         repo_root=effective_root,
@@ -417,6 +420,7 @@ async def validate_build_order(
         worktree_id=lane if resolved_isolation == "worktree" else None,
         worktree_path=worktree_path,
         branch_name=branch_name,
+        explicit_model=explicit_model,
     )
 
 
@@ -473,6 +477,7 @@ async def validate_discover_order(
         config,
     )
     eff_model = await _resolve_model(model, config, client, canonical_root)
+    explicit_model = bool(model is not None and (str(model.provider or "").strip() or str(model.id or "").strip()))
     return ValidatedDiscoverOrder(
         repo_root=effective_root,
         objective=obj,
@@ -480,6 +485,7 @@ async def validate_discover_order(
         read_only=tuple(norm_read_only),
         model=eff_model,
         limits=eff_limits,
+        explicit_model=explicit_model,
         canonical_root=canonical_root,
         common_dir=common_dir,
     )

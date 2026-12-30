@@ -332,7 +332,20 @@ def update_model_settings(
         opencode_location=current.opencode_location,
         has_explicit_default=has_explicit,
     )
-    return save_settings(updated, settings_file)
+    saved = save_settings(updated, settings_file)
+
+    # Selecting a model as default/fallback starts a fresh usage window.
+    # Cooldown cleanup is best-effort and must never fail the settings save.
+    try:
+        from .cooldowns import clear_model_cooldown
+
+        target = Path(settings_file).expanduser() if settings_file is not None else default_settings_file()
+        clear_model_cooldown(new_default.qualified, target)
+        for fallback in new_fallbacks:
+            clear_model_cooldown(fallback.qualified, target)
+    except Exception:
+        pass
+    return saved
 
 
 def reset_model_settings(settings_file: Path | None = None) -> DelegationSettings:
@@ -345,7 +358,15 @@ def reset_model_settings(settings_file: Path | None = None) -> DelegationSetting
         opencode_location=current.opencode_location,
         has_explicit_default=True,
     )
-    return save_settings(reset, settings_file)
+    saved = save_settings(reset, settings_file)
+    try:
+        from .cooldowns import clear_all_cooldowns
+
+        target = Path(settings_file).expanduser() if settings_file is not None else default_settings_file()
+        clear_all_cooldowns(target)
+    except Exception:
+        pass
+    return saved
 
 
 def save_opencode_location(

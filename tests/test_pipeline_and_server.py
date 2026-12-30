@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ import httpx
 import pytest
 
 from agy_opencode_mcp.config import ServerConfig
+from agy_opencode_mcp.cooldowns import clear_all_cooldowns
 from agy_opencode_mcp.contract.models import LimitsSpec, ModelSpec, TargetFiles, VerificationSpec
 from agy_opencode_mcp.daemon.credentials import EphemeralCredentials
 from agy_opencode_mcp.daemon.http_client import OpenCodeClient
@@ -136,7 +138,10 @@ class _FakeOpenCodeBackend:
 
 
 def _wire_service(tmp_path: Path) -> tuple[DelegationService, _FakeOpenCodeBackend]:
-    cfg = ServerConfig.from_env(tmp_path)
+    cfg = replace(
+        ServerConfig.from_env(tmp_path),
+        settings_file=tmp_path / ".test-settings.json",
+    )
     creds = EphemeralCredentials()
     creds.set_password("pw_demo")
     daemon = DaemonManager(cfg, creds)
@@ -642,6 +647,7 @@ async def test_fallback_poll_detects_session_error_and_dead_daemon(tmp_path: Pat
     assert "Model fallback exhausted" in res_err.summary
 
     # 2. Quiet SSE + exited daemon process is detected on fallback poll.
+    clear_all_cooldowns(svc.config.settings_file)
     svc2, backend2 = _wire_service(tmp_path)
     backend2.mode = "noop"
     svc2.fallback_poll_interval_s = 0.03
@@ -693,6 +699,7 @@ async def test_v25_execution_failed_and_interrupted_sse_statuses(tmp_path: Path)
     assert "HTTP 429: Rate limit hit" in res_fail.summary
     assert "Model fallback exhausted" in res_fail.summary
 
+    clear_all_cooldowns(svc.config.settings_file)
     async def interrupted_stream(directory: Path | None = None):  # type: ignore[no-untyped-def]
         yield {"type": "server.connected", "data": {}}
         yield {"type": "session.execution.interrupted", "data": {"sessionID": "ses_12345678"}}

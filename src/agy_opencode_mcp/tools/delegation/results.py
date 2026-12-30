@@ -390,6 +390,51 @@ def should_recommend_fresh_session(status: str, peak: int, wrapped_up: bool) -> 
     )
 
 
+def is_cooldown_worthy_error(
+    error_text: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: str = "",
+    now: datetime | None = None,
+) -> tuple[bool, bool]:
+    """Classify a genuine provider rate-limit/quota signal.
+
+    Returns ``(should_cooldown, is_quota)``.  Generic availability, timeout,
+    daemon, interruption, and abort wording is deliberately excluded.
+    """
+    text = f"{error_text or ''}\n{body or ''}".lower()
+    if not text.strip():
+        return False, False
+
+    now_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    provider_seconds = _extract_provider_retry_seconds(
+        error_text or "", headers=headers, body=body or "", now_dt=now_dt
+    )
+
+    quota_hint = any(
+        hint in text
+        for hint in ("out of tokens", "token limit", "quota", "credits", "billing", "insufficient")
+    )
+    if provider_seconds is not None:
+        return True, quota_hint
+
+    rate_hint = any(
+        hint in text
+        for hint in (
+            "429",
+            "rate limit",
+            "rate_limit",
+            "ratelimit",
+            "too many requests",
+            "capacity",
+            "overloaded",
+        )
+    )
+    if quota_hint or rate_hint:
+        return True, quota_hint
+    return False, False
+
+
 def is_fallback_eligible_error(
     error_text: str,
     model: ModelSpec,

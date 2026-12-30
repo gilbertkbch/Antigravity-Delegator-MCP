@@ -7,6 +7,7 @@ import contextlib
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -45,6 +46,12 @@ from ...daemon.http_client import OpenCodeClient, OpenCodeHTTPError, extract_mod
 from ...daemon.manager import DaemonManager, DaemonPool, DaemonStartupError, coerce_daemon_pool
 from ...harness.adapter import HarnessAdapter
 from ...harness.opencode import OpenCodeHarnessAdapter
+from ...cooldowns import (
+    clear_model_cooldown,
+    get_model_cooldown,
+    record_model_cooldown,
+    summarize_configured_availability,
+)
 from ...settings import (
     load_settings,
     reset_model_settings as _reset_model_settings,
@@ -82,6 +89,7 @@ from .results import (
     finalize_discover_turn,
     format_model_fallback_hint,
     is_fallback_eligible_error,
+    is_cooldown_worthy_error,
     pick_earliest_retry_estimate,
 )
 from .turns import (
@@ -479,6 +487,32 @@ class DelegationService:
             permissions=DISCOVER_PERMISSIONS,
         )
 
+    def _cooldown_preflight(self, order: ValidatedOrder) -> tuple[bool, str | None]:
+        if getattr(order, "explicit_model", False):
+            return False, None
+        settings = load_settings(self.config.settings_file)
+        active, _next, all_on_cooldown, earliest = summarize_configured_availability(settings, self.config.settings_file)
+        if not all_on_cooldown:
+            return False, None
+        if not self._is_active_default_model(order.model):
+            return False, None
+        retry_at = earliest.retry_at if earliest is not None else "unknown"
+        now_epoch = datetime.now(timezone.utc).timestamp()
+        remaining = max(0, int(round(earliest.retry_at_epoch - now_epoch))) if earliest is not None else 0
+        if remaining < 60:
+            human_remaining = f"{remaining}s"
+        elif remaining < 3600:
+            human_remaining = f"{remaining // 60}m" + (f" {remaining % 60}s" if remaining % 60 else "")
+        else:
+            hours, rem = divmod(remaining, 3600)
+            human_remaining = f"{hours}h" + (f" {rem // 60}m" if rem // 60 else "")
+        return True, (
+            "[Model fallback exhausted — hand over to Antigravity (AGY)] "
+            f"Earliest retry window: {retry_at} (~{human_remaining} remaining). "
+            "Active default model remains unchanged. "
+            "Use /opencode-models or opencode_list_models to inspect availability."
+        )
+
     async def _run_order_pipeline(
         self,
         order: _OrderT,
@@ -505,6 +539,26 @@ class DelegationService:
         """
         lock_cm = self.locks.get(lock_key) if lock_key else contextlib.nullcontext()
         async with lock_cm:
+            blocked, blocked_summary = self._cooldown_preflight(order)
+            if blocked:
+                if isinstance(order, ValidatedBuildOrder):
+                    return DelegationResult(
+                        status="failed",
+                        session_id=order.session_id or "",
+                        verification_results=VerificationResult(command=order.verification.command, skipped=True),
+                        telemetry=TurnTelemetry(recommend_fresh_session=False),
+                        summary=blocked_summary or "[Model fallback exhausted — hand over to Antigravity (AGY)]",
+                        isolation=order.isolation,
+                        worktree_path=str(order.worktree_path) if order.worktree_path is not None else None,
+                        branch_name=order.branch_name,
+                        base_ref=order.base_ref if order.isolation == "worktree" else None,
+                    ), True
+                return DiscoveryResult(
+                    status="failed",
+                    session_id=order.session_id or "",
+                    summary=blocked_summary or "[Model fallback exhausted — hand over to Antigravity (AGY)]",
+                ), True
+
             lease_owner_id: str | None = None
             lease_retained_for_pause = False
             try:
@@ -796,6 +850,7 @@ class DelegationService:
         else:  # pragma: no cover - guarded by Literal validation
             raise ValidationError(f"Unknown model settings action: {action!r}.")
 
+        active_cooldowns, next_available_model, all_on_cooldown, _earliest = summarize_configured_availability(current, settings_path)
         return ModelSettingsResult(
             action=action,
             ok=True,
@@ -807,6 +862,9 @@ class DelegationService:
                 if current.opencode_location is not None
                 else None
             ),
+            active_cooldowns=active_cooldowns,
+            next_available_model=next_available_model,
+            all_models_on_cooldown=all_on_cooldown,
             message=msg,
         )
 
@@ -838,12 +896,17 @@ class DelegationService:
             raise ValidationError(f"Unknown server control action: {action!r}.")
 
         daemon_status, daemon_statuses = self.daemon_statuses(target_dir)
+        active_settings = load_settings(self.config.settings_file)
+        active_cooldowns, next_available_model, all_on_cooldown, _earliest = summarize_configured_availability(active_settings, self.config.settings_file)
         return ServerControlResult(
             daemon=daemon_status,
             daemons=daemon_statuses,
             aborted=outcome.aborted,
             message=outcome.message,
             delegator_enabled=outcome.delegator_enabled,
+            active_cooldowns=active_cooldowns,
+            next_available_model=next_available_model,
+            all_models_on_cooldown=all_on_cooldown,
         )
 
     def daemon_statuses(self, target_dir: Path | None = None) -> tuple[DaemonStatus, list[DaemonStatus]]:
@@ -1683,6 +1746,8 @@ class DelegationService:
             if key in seen:
                 continue
             seen.add(key)
+            if get_model_cooldown(f"{option.provider}/{option.id}", self.config.settings_file) is not None:
+                continue
             try:
                 variants = await self.client.get_model_variants(
                     option.provider, option.id, directory=repo_root
@@ -1722,6 +1787,28 @@ class DelegationService:
         is_default = self._is_active_default_model(order.model)
 
         while True:
+            if not getattr(order, "explicit_model", False) and get_model_cooldown(
+                _model_label(current_model), self.config.settings_file
+            ) is not None:
+                if fallbacks is None:
+                    fallbacks = await self._resolve_fallback_candidates(order.model, order.repo_root)
+                if fallback_idx < len(fallbacks):
+                    next_model = fallbacks[fallback_idx]
+                    fallback_idx += 1
+                    attempted.append(_model_label(next_model))
+                    current_model = next_model
+                    continue
+                meta = _FallbackMeta(
+                    attempted_models=tuple(attempted),
+                    retry_estimate=earliest_est,
+                    no_fallbacks_configured=bool(is_default),
+                )
+                raise _FallbackExhaustedHTTPError(
+                    OpenCodeHTTPError(429, "Model fallback exhausted"),
+                    last_model=current_model,
+                    meta=meta,
+                )
+
             effective_order = (
                 order if current_model == order.model else replace(order, model=current_model)
             )
@@ -1748,12 +1835,25 @@ class DelegationService:
                 if is_fallback_eligible_error(
                     err_text, current_model, settings_file=self.config.settings_file
                 ):
-                    est = estimate_rate_limit_expiry(
-                        err_text,
-                        headers=exc.headers,
-                        body=exc.body,
+                    should_cooldown, is_quota = is_cooldown_worthy_error(
+                        err_text, headers=exc.headers, body=exc.body
                     )
-                    earliest_est = pick_earliest_retry_estimate(earliest_est, est)
+                    if should_cooldown:
+                        est = estimate_rate_limit_expiry(
+                            err_text,
+                            headers=exc.headers,
+                            body=exc.body,
+                        )
+                        earliest_est = pick_earliest_retry_estimate(earliest_est, est)
+                        with contextlib.suppress(Exception):
+                            record_model_cooldown(
+                                _model_label(current_model),
+                                datetime.now(timezone.utc).timestamp() + est.retry_after_s,
+                                settings_file=self.config.settings_file,
+                                is_quota=is_quota,
+                                source=est.source,
+                                reason=err_text[:240],
+                            )
                     if fallbacks is None:
                         fallbacks = await self._resolve_fallback_candidates(
                             order.model, order.repo_root
@@ -1780,6 +1880,18 @@ class DelegationService:
                 raise _FallbackExhaustedHTTPError(
                     exc, last_model=current_model, meta=meta
                 ) from exc
+
+            turn_succeeded = (
+                turn.pending_interaction is not None
+                or (
+                    not turn.guard.error_message
+                    and not turn.timed_out
+                    and not turn.guard.is_interrupted
+                )
+            )
+            if turn_succeeded:
+                with contextlib.suppress(Exception):
+                    clear_model_cooldown(_model_label(current_model), self.config.settings_file)
 
             if turn.pending_interaction is not None:
                 fallback_note = (
@@ -1810,6 +1922,17 @@ class DelegationService:
             if retryable_stream_err:
                 est = estimate_rate_limit_expiry(err_msg or "")
                 earliest_est = pick_earliest_retry_estimate(earliest_est, est)
+                stream_should_cooldown, stream_is_quota = is_cooldown_worthy_error(err_msg or "")
+                if stream_should_cooldown:
+                    with contextlib.suppress(Exception):
+                        record_model_cooldown(
+                            _model_label(current_model),
+                            datetime.now(timezone.utc).timestamp() + est.retry_after_s,
+                            settings_file=self.config.settings_file,
+                            is_quota=stream_is_quota,
+                            source=est.source,
+                            reason=err_msg or "",
+                        )
                 if fallbacks is None:
                     fallbacks = await self._resolve_fallback_candidates(
                         order.model, order.repo_root

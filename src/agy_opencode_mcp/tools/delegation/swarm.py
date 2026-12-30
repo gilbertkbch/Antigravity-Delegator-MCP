@@ -712,6 +712,25 @@ class WorkerManager:
             record.started_at = time.time()
             self._notify()
 
+            blocked, blocked_summary = service._cooldown_preflight(order)
+            if blocked:
+                if isinstance(order, ValidatedBuildOrder):
+                    record.result = _build_failure_result(
+                        session_id=order.session_id,
+                        verification=order.verification,
+                        summary=blocked_summary or "[Model fallback exhausted — hand over to Antigravity (AGY)]",
+                        order=order,
+                    )
+                    record.state = "failed"
+                else:
+                    record.result = DiscoveryResult(
+                        status="failed",
+                        session_id=order.session_id or "",
+                        summary=blocked_summary or "[Model fallback exhausted — hand over to Antigravity (AGY)]",
+                    )
+                    record.state = "failed"
+                return
+
             if isinstance(order, ValidatedBuildOrder):
                 setup = await service._setup_build_isolation(order)
                 if setup.conflict_result is not None:
