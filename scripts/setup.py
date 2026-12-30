@@ -772,6 +772,7 @@ def install_plugin(
             source / "rules" / "AGENTS.md",
             source / "skills" / "opencode-delegator-off" / "SKILL.md",
             source / "skills" / "opencode-models" / "SKILL.md",
+            source / "skills" / "opencode-delegation-rules" / "SKILL.md",
             source / "agents" / "opencode-worker.md",
         ),
         force=force,

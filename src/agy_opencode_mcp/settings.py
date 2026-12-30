@@ -157,23 +157,7 @@ class OpenCodeLocationRecord:
 
 
 DEFAULT_MODEL_REF = ModelRef(provider="opencode", id="deepseek-v4.1-flash-free")
-DEFAULT_FALLBACK_MODELS: tuple[FallbackModelOption, ...] = (
-    FallbackModelOption(
-        provider="opencode",
-        id="deepseek-flash",
-        label="deepseek-flash (paid)",
-    ),
-    FallbackModelOption(
-        provider="opencode",
-        id="subq-savant-1.4",
-        label="subq-savant-1.4",
-    ),
-    FallbackModelOption(
-        provider="opencode",
-        id="muse-ember-1.1-free",
-        label="muse-ember-1.1-free",
-    ),
-)
+DEFAULT_FALLBACK_MODELS: tuple[FallbackModelOption, ...] = ()
 
 
 def normalize_fallback_models(

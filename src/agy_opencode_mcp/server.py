@@ -22,6 +22,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .config import ServerConfig
 from .contract.models import (
+    DelegationRulesResult,
     LimitsSpec,
     ListModelsResult,
     ModelSettingsResult,
@@ -37,6 +38,12 @@ from .contract.models import (
 from .contract.validate import IsolationMode, ValidationError
 from .daemon.http_client import OpenCodeClient, OpenCodeHTTPError
 from .daemon.manager import DaemonPool, DaemonStartupError
+from .delegation_rules import (
+    delete_delegation_policy,
+    read_delegation_rules,
+    run_delegation_rules_form,
+    write_delegation_policy,
+)
 from .harness.opencode import OpenCodeHarnessAdapter
 from .patcher.interactions import (
     AutoApproveInteractor,
@@ -74,6 +81,7 @@ DELEGATION_TOOL_NAMES: tuple[str, ...] = (
     "delegate_discover",
     "opencode_list_models",
     "opencode_model_settings",
+    "opencode_delegation_rules",
     "opencode_reply_interaction",
     "opencode_worktree_control",
     "delegate_spawn",
@@ -437,6 +445,7 @@ class _ToolToggleController:
                 "delegate_await",
                 "delegate_abort",
                 "opencode_model_settings",
+                "opencode_delegation_rules",
             ):
                 if name in self._specs:
                     fn, kwargs = self._specs[name]
@@ -1039,11 +1048,94 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
         except ValidationError as exc:
             return _tool_result({"error": str(exc)}, is_error=True)
 
+    async def opencode_delegation_rules(
+        action: Literal["get", "form", "set", "reset"] = "get",
+        what_to_delegate: str | None = None,
+        what_not_to_delegate: str | None = None,
+        ui: Literal["auto", "elicitation", "window", "none"] = "auto",
+        ctx: Context | None = None,
+    ) -> CallToolResult:
+        capture_session(ctx)
+        try:
+            if action == "get":
+                snapshot = read_delegation_rules()
+                msg = (
+                    f"Loaded global delegation policy from {snapshot.policy_file}."
+                    if snapshot.policy_exists
+                    else f"No global delegation policy file at {snapshot.policy_file}; plugin defaults apply."
+                )
+                payload = snapshot.to_payload(action="get", message=msg)
+                return _tool_result(DelegationRulesResult(**payload).model_dump(), is_error=False)
+
+            if action == "set":
+                snapshot = write_delegation_policy(
+                    what_to_delegate=what_to_delegate or "",
+                    what_not_to_delegate=what_not_to_delegate or "",
+                )
+                payload = snapshot.to_payload(
+                    action="set",
+                    message=f"Updated global delegation policy: {snapshot.policy_file}",
+                )
+                return _tool_result(DelegationRulesResult(**payload).model_dump(), is_error=False)
+
+            if action == "reset":
+                removed, snapshot = delete_delegation_policy()
+                msg = (
+                    f"Removed global delegation policy: {snapshot.policy_file}"
+                    if removed
+                    else f"Global delegation policy is already absent: {snapshot.policy_file}"
+                )
+                payload = snapshot.to_payload(action="reset", message=msg)
+                return _tool_result(DelegationRulesResult(**payload).model_dump(), is_error=False)
+
+            if action == "form":
+                form_status, form_source, delegate_val, not_delegate_val = (
+                    await run_delegation_rules_form(ctx=ctx, ui=ui)
+                )
+                if form_status == "submitted":
+                    snapshot = write_delegation_policy(
+                        what_to_delegate=delegate_val,
+                        what_not_to_delegate=not_delegate_val,
+                    )
+                    payload = snapshot.to_payload(
+                        action="form",
+                        form_status=form_status,
+                        form_source=form_source,
+                        message=f"Updated global delegation policy: {snapshot.policy_file}",
+                    )
+                elif form_status in ("cancelled", "declined"):
+                    snapshot = read_delegation_rules()
+                    payload = snapshot.to_payload(
+                        action="form",
+                        form_status=form_status,
+                        form_source=form_source,
+                        message=f"Delegation rules form {form_status}; no changes were made.",
+                    )
+                else:
+                    snapshot = read_delegation_rules()
+                    payload = snapshot.to_payload(
+                        action="form",
+                        form_status="unavailable",
+                        form_source=None,
+                        message=(
+                            "Interactive form is unavailable in this environment. "
+                            "Ask the user directly in chat for 'What to delegate' and "
+                            "'What not to delegate' (both optional, leave empty if none, "
+                            "with no suggestions), then call opencode_delegation_rules(action='set', ...)."
+                        ),
+                    )
+                return _tool_result(DelegationRulesResult(**payload).model_dump(), is_error=False)
+
+            return _tool_result({"error": f"Unsupported action: {action!r}"}, is_error=True)
+        except OSError as exc:
+            return _tool_result({"error": str(exc)}, is_error=True)
+
     specs = _delegation_tool_specs_from_callables(
         delegate_build=delegate_build,
         delegate_discover=delegate_discover,
         opencode_list_models=opencode_list_models,
         opencode_model_settings=opencode_model_settings,
+        opencode_delegation_rules=opencode_delegation_rules,
         opencode_reply_interaction=opencode_reply_interaction,
         opencode_worktree_control=opencode_worktree_control,
         delegate_spawn=delegate_spawn,
@@ -1137,6 +1229,7 @@ def _delegation_tool_specs_from_callables(
     opencode_reply_interaction: Callable[..., Any],
     opencode_worktree_control: Callable[..., Any] | None = None,
     opencode_model_settings: Callable[..., Any] | None = None,
+    opencode_delegation_rules: Callable[..., Any] | None = None,
     delegate_spawn: Callable[..., Any] | None = None,
     delegate_status: Callable[..., Any] | None = None,
     delegate_await: Callable[..., Any] | None = None,
@@ -1307,6 +1400,25 @@ def _delegation_tool_specs_from_callables(
                     "Read (`action='get'`), update (`action='set'`), or reset (`action='reset'`) the "
                     "persisted default delegation model and 0-3 optional ordered automatic fallback alternatives. "
                     "Hot-reloads immediately with no restart required."
+                ),
+                "annotations": ToolAnnotations(
+                    read_only_hint=False,
+                    destructive_hint=False,
+                    idempotent_hint=True,
+                    open_world_hint=False,
+                ),
+            },
+        )
+    if opencode_delegation_rules is not None:
+        specs["opencode_delegation_rules"] = (
+            opencode_delegation_rules,
+            {
+                "name": "opencode_delegation_rules",
+                "title": "Inspect & Configure Global Delegation Rules",
+                "description": (
+                    "Read (`action='get'`), launch an interactive no-suggestion form (`action='form'`), "
+                    "update (`action='set'`), or remove (`action='reset'`) the global delegation policy rule "
+                    "at `~/.gemini/config/rules/antigravity-delegation-policy.md` (with MCP + version metadata)."
                 ),
                 "annotations": ToolAnnotations(
                     read_only_hint=False,

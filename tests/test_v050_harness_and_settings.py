@@ -151,7 +151,7 @@ async def test_service_list_models_surfaces_default_and_fallbacks(
 
     listed = await service.list_models(directory=str(tmp_path))
     assert listed.default_model == DEFAULT_MODEL_REF.to_dict()
-    assert len(listed.fallback_models) == 3
+    assert listed.fallback_models == []
 
 
 def test_cli_config_commands_roundtrip(

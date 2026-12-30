@@ -188,7 +188,7 @@ def test_model_settings_defaults_persistence_clamping_and_hot_reload(tmp_path: P
     settings_file = tmp_path / "antigravity-delegation-mcp-settings.json"
     initial = load_settings(settings_file)
     assert initial.default_model == DEFAULT_MODEL_REF
-    assert len(initial.fallback_models) == 3
+    assert initial.fallback_models == ()
     assert initial.fallback_models == DEFAULT_FALLBACK_MODELS
 
     updated = update_model_settings(
@@ -218,7 +218,7 @@ def test_model_settings_defaults_persistence_clamping_and_hot_reload(tmp_path: P
     settings_file.write_text("{not valid json", encoding="utf-8")
     safe = load_settings(settings_file)
     assert safe.default_model == DEFAULT_MODEL_REF
-    assert len(safe.fallback_models) == 3
+    assert safe.fallback_models == ()
 
     reset = reset_model_settings(settings_file)
     assert reset.default_model == DEFAULT_MODEL_REF

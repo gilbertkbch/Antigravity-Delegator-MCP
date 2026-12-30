@@ -39,6 +39,7 @@ DELEGATION_TOOLS = {
     "delegate_discover",
     "opencode_list_models",
     "opencode_model_settings",
+    "opencode_delegation_rules",
     "opencode_reply_interaction",
     "opencode_worktree_control",
     "delegate_spawn",
@@ -79,6 +80,15 @@ EXPECTED_TOOL_META: dict[str, dict[str, Any]] = {
             "Read (`action='get'`), update (`action='set'`), or reset (`action='reset'`) the "
             "persisted default delegation model and 0-3 optional ordered automatic fallback alternatives. "
             "Hot-reloads immediately with no restart required."
+        ),
+        "annotations": (False, False, True, False),
+    },
+    "opencode_delegation_rules": {
+        "title": "Inspect & Configure Global Delegation Rules",
+        "description": (
+            "Read (`action='get'`), launch an interactive no-suggestion form (`action='form'`), "
+            "update (`action='set'`), or remove (`action='reset'`) the global delegation policy rule "
+            "at `~/.gemini/config/rules/antigravity-delegation-policy.md` (with MCP + version metadata)."
         ),
         "annotations": (False, False, True, False),
     },
@@ -230,6 +240,7 @@ async def test_create_server_defaults_enabled_and_has_expected_tool_order(tmp_pa
         "delegate_await",
         "delegate_abort",
         "opencode_model_settings",
+        "opencode_delegation_rules",
     ]
 
 

@@ -587,7 +587,10 @@ def test_tk_model_config_window_layout_filter_and_optional_fallbacks(tmp_path: P
         # Reset Defaults restores built-in values
         widgets.trigger_reset()
         assert widgets.default_var.get() == DEFAULT_MODEL_REF.qualified
-        assert widgets.fallback_vars[0].get() == DEFAULT_FALLBACK_MODELS[0].qualified
+        assert [var.get() for var in widgets.fallback_vars] == [
+            DEFAULT_FALLBACK_MODELS[idx].qualified if idx < len(DEFAULT_FALLBACK_MODELS) else ""
+            for idx in range(len(widgets.fallback_vars))
+        ]
     finally:
         root.destroy()
 

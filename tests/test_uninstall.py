@@ -572,10 +572,15 @@ def test_main_defaults_to_gemini_config_dir(
         recorded["runtime_dir"] = destination
         return "dry-run"
 
+    def fake_uninstall_config_rules(rules_dir: Path, *, dry_run: bool = False) -> str:
+        recorded["rules_dir"] = rules_dir
+        return "dry-run"
+
     monkeypatch.setattr(uninstall, "uninstall_mcp_config", fake_uninstall_mcp_config)
     monkeypatch.setattr(uninstall, "uninstall_plugin", fake_uninstall_plugin)
     monkeypatch.setattr(uninstall, "uninstall_skill", fake_uninstall_skill)
     monkeypatch.setattr(uninstall, "uninstall_state_file", fake_uninstall_state_file)
+    monkeypatch.setattr(uninstall, "uninstall_config_rules", fake_uninstall_config_rules)
     monkeypatch.setattr(uninstall, "uninstall_mcp_cache", fake_uninstall_mcp_cache)
     monkeypatch.setattr(uninstall, "uninstall_runtime_dir", fake_uninstall_runtime_dir)
 
@@ -592,6 +597,7 @@ def test_main_defaults_to_gemini_config_dir(
     assert recorded["state_file"] == (
         fake_home / ".gemini" / "config" / "agy-opencode-state.json"
     )
+    assert recorded["rules_dir"] == fake_home / ".gemini" / "config" / "rules"
     assert recorded["mcp_cache_dir"] == (
         fake_home / ".gemini" / "antigravity" / "mcp" / uninstall.SERVER_NAME
     )
@@ -675,6 +681,8 @@ def test_main_skips_legacy_dirs_when_explicit_override_passed(
 def test_main_removes_venv_only_when_requested(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    fake_home = tmp_path / "isolated_home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     venv = tmp_path / ".venv"
     venv.mkdir()
     egg_info = tmp_path / "src" / "agy_opencode_delegation_mcp.egg-info"
@@ -772,3 +780,74 @@ def test_launchers_detect_python_and_forward_all_arguments() -> None:
     assert "sys.version_info >= (3, 11)" in sh
     assert '"$@"' in sh
     assert "exec " in sh
+
+
+def test_uninstall_config_rules_removes_policy_and_mcp_tagged_rules_only(
+    tmp_path: Path,
+) -> None:
+    rules_dir = tmp_path / "rules"
+    rules_dir.mkdir(parents=True)
+
+    canonical_policy = rules_dir / "antigravity-delegation-policy.md"
+    canonical_policy.write_text(
+        "---\n"
+        "description: Global user delegation rules.\n"
+        "mcp: antigravity-delegation-mcp\n"
+        "mcp_version: 0.5.0\n"
+        "---\n"
+        "# Policy\n",
+        encoding="utf-8",
+    )
+    extra_managed = rules_dir / "custom-delegation-extra.md"
+    extra_managed.write_text(
+        "---\n"
+        "managed_by: antigravity-delegation-mcp\n"
+        "mcp_version: 0.5.0\n"
+        "---\n"
+        "# Extra managed rule\n",
+        encoding="utf-8",
+    )
+    unrelated_rule = rules_dir / "my-style-guide.md"
+    unrelated_rule.write_text(
+        "---\ndescription: My personal code style\n---\nAlways use type hints.\n",
+        encoding="utf-8",
+    )
+
+    dry_msg = uninstall.uninstall_config_rules(rules_dir, dry_run=True)
+    assert "Would remove global delegation rule" in dry_msg
+    assert canonical_policy.exists()
+    assert extra_managed.exists()
+    assert unrelated_rule.exists()
+
+    msg = uninstall.uninstall_config_rules(rules_dir)
+    assert "Removed global delegation rule" in msg
+    assert not canonical_policy.exists()
+    assert not extra_managed.exists()
+    assert unrelated_rule.exists()
+    assert "Always use type hints." in unrelated_rule.read_text(encoding="utf-8")
+
+    # Idempotent on second run
+    again = uninstall.uninstall_config_rules(rules_dir)
+    assert "already absent" in again
+
+
+def test_main_removes_global_delegation_policy_rule_and_preserves_other_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "userhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    rules_dir = fake_home / ".gemini" / "config" / "rules"
+    rules_dir.mkdir(parents=True)
+
+    policy = rules_dir / "antigravity-delegation-policy.md"
+    policy.write_text(
+        "---\nmcp: antigravity-delegation-mcp\nmcp_version: 0.5.0\n---\n# Policy\n",
+        encoding="utf-8",
+    )
+    other = rules_dir / "unrelated-rule.md"
+    other.write_text("# Keep me\n", encoding="utf-8")
+
+    rc = uninstall.main([])
+    assert rc == 0
+    assert not policy.exists()
+    assert other.exists()

@@ -4,7 +4,8 @@
 This script uses only the Python standard library. The uninstall.ps1 and
 uninstall.sh launchers locate a compatible Python interpreter before invoking it.
 It reverses the changes made by scripts/setup.py: MCP registration, the companion
-plugin, standalone skill, settings/state files, MCP-managed OpenCode binary ONLY
+plugin, standalone skill, settings/state files, MCP-managed global delegation
+policy rules under `~/.gemini/config/rules/`, MCP-managed OpenCode binary ONLY
 inside `~/.gemini/runtime/antigravity-delegation-mcp/opencode/`, optional target
 .gitignore entries, and the optional virtual environment.
 """
@@ -15,6 +16,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -28,9 +30,12 @@ SERVER_NAME = "antigravity-delegation-mcp"
 PLUGIN_NAME = "antigravity-delegation-mcp"
 SKILL_NAME = "antigravity-delegation-mcp"
 RUNTIME_DIRNAME = "antigravity-delegation-mcp"
+POLICY_RULE_FILENAME = "antigravity-delegation-policy.md"
 # Previous-version registrations/folders are intentionally preserved here so users
 # upgrading from older releases can still uninstall those installations cleanly.
 LEGACY_SERVER_NAMES = ("agy-opencode-delegation",)  # v0.4.x MCP server registration
+MANAGED_RULE_MCP_NAMES = (SERVER_NAME, *LEGACY_SERVER_NAMES)
+_RULE_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 LEGACY_PLUGIN_NAMES = ("opencode-delegation",)  # v0.4.x companion plugin folder
 LEGACY_SKILL_NAMES = ("opencode-delegation",)  # v0.4.x standalone skill folder
 LEGACY_RUNTIME_DIRNAMES = ("agy-opencode",)  # v0.4.x owner-manifest runtime folder
@@ -226,6 +231,74 @@ def uninstall_settings_file(settings_file: Path, *, dry_run: bool = False) -> st
     return f"Removed settings file: {settings_file}"
 
 
+def _is_managed_config_rule(path: Path) -> bool:
+    """Return True if ``path`` is a delegation policy rule owned by this MCP."""
+    if path.name == POLICY_RULE_FILENAME:
+        return True
+    if path.suffix.lower() != ".md" or not path.is_file():
+        return False
+    try:
+        snippet = path.read_text(encoding="utf-8", errors="ignore")[:4096]
+    except OSError:
+        return False
+    allowed = {name.lower() for name in MANAGED_RULE_MCP_NAMES}
+    match = _RULE_FRONTMATTER_RE.match(snippet)
+    if match:
+        for raw_line in match.group(1).splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            key = key.strip().lower()
+            value = value.strip().strip('"').strip("'").lower()
+            if key in {"mcp", "managed_by"} and value in allowed:
+                return True
+    lowered = snippet.lower()
+    return any(f"<!-- managed-by: {name}" in lowered for name in allowed)
+
+
+def uninstall_config_rules(rules_dir: Path, *, dry_run: bool = False) -> str:
+    """Remove MCP-managed global delegation policy rules under `~/.gemini/config/rules/`.
+
+    Safety invariant: NEVER removes unrelated user rules in ``rules_dir``.
+    """
+    if rules_dir.is_file() or (rules_dir.is_symlink() and not rules_dir.is_dir()):
+        raise UninstallError(f"Global config rules path is not a directory: {rules_dir}")
+    if not rules_dir.exists():
+        return f"Global delegation policy rules are already absent: {rules_dir}"
+
+    try:
+        entries = sorted(rules_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError as exc:
+        raise UninstallError(f"Cannot read global config rules directory {rules_dir}: {exc}") from exc
+
+    matched: list[Path] = []
+    for entry in entries:
+        if entry.is_dir() and not entry.is_symlink():
+            continue
+        if _is_managed_config_rule(entry):
+            matched.append(entry)
+
+    if not matched:
+        return f"Global delegation policy rules are already absent: {rules_dir}"
+
+    messages: list[str] = []
+    for rule_path in matched:
+        if dry_run:
+            messages.append(f"Would remove global delegation rule: {rule_path}")
+            continue
+        try:
+            rule_path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise UninstallError(
+                f"Could not remove global delegation rule {rule_path}: {exc}"
+            ) from exc
+        messages.append(f"Removed global delegation rule: {rule_path}")
+    return "\n".join(messages) if messages else f"Global delegation policy rules are already absent: {rules_dir}"
+
+
 def uninstall_managed_opencode(managed_opencode_dir: Path, *, dry_run: bool = False) -> str:
     """Remove ONLY the MCP-managed OpenCode directory (`.../antigravity-delegation-mcp/opencode`).
 
@@ -350,6 +423,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mcp-cache-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--runtime-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--settings-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--rules-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--managed-opencode-dir", type=Path, help=argparse.SUPPRESS)
     return parser
 
@@ -388,6 +462,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings_file = (
         args.settings_file
         or home / ".gemini" / "config" / "antigravity-delegation-mcp-settings.json"
+    ).expanduser()
+    rules_dir = (
+        args.rules_dir
+        or home / ".gemini" / "config" / "rules"
     ).expanduser()
     managed_opencode_dir = (
         args.managed_opencode_dir
@@ -435,6 +513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(uninstall_skill(skill_dir, dry_run=args.dry_run))
         print(uninstall_state_file(state_file, dry_run=args.dry_run))
         print(uninstall_settings_file(settings_file, dry_run=args.dry_run))
+        print(uninstall_config_rules(rules_dir, dry_run=args.dry_run))
         print(uninstall_mcp_cache(mcp_cache_dir, dry_run=args.dry_run))
         print(uninstall_runtime_dir(runtime_dir, dry_run=args.dry_run))
         print(uninstall_managed_opencode(managed_opencode_dir, dry_run=args.dry_run))
@@ -468,6 +547,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Standalone skill: {skill_dir}")
     print(f"Delegator state file: {state_file}")
     print(f"Settings file: {settings_file}")
+    print(f"Global config rules directory: {rules_dir}")
     print(f"MCP schema cache: {mcp_cache_dir}")
     print(f"Runtime directory: {runtime_dir}")
     print(f"MCP-managed OpenCode directory: {managed_opencode_dir}")

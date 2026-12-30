@@ -198,6 +198,28 @@ class ModelSettingsResult(BaseModel):
     message: str = ""
 
 
+class DelegationRulesResult(BaseModel):
+    """Structured output for `opencode_delegation_rules`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["get", "form", "set", "reset"]
+    ok: bool = True
+    mcp: str = "antigravity-delegation-mcp"
+    mcp_version: str = ""
+    policy_file: str = ""
+    policy_exists: bool = False
+    policy_content: str = ""
+    policy_metadata: dict[str, str] = Field(default_factory=dict)
+    what_to_delegate: str = ""
+    what_not_to_delegate: str = ""
+    default_rules_file: str = ""
+    default_rules_summary: str = ""
+    form_status: Literal["submitted", "cancelled", "declined", "unavailable"] | None = None
+    form_source: str | None = None
+    message: str = ""
+
+
 class DaemonStatus(BaseModel):
     """Sanitized runtime status of the managed OpenCode daemon."""
 
