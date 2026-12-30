@@ -956,6 +956,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip checking, installing, or upgrading the OpenCode CLI",
     )
     parser.add_argument(
+        "--skip-model-setup",
+        action="store_true",
+        help="Skip interactive default & fallback model configuration",
+    )
+    parser.add_argument(
+        "--model-ui",
+        choices=("auto", "window", "cli"),
+        default="auto",
+        help="UI mode for interactive model setup (default: auto)",
+    )
+    parser.add_argument(
         "--yes",
         action="store_true",
         help="Approve OpenCode CLI installation/upgrade without prompting",
@@ -975,6 +986,52 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--settings-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--managed-opencode-dir", type=Path, help=argparse.SUPPRESS)
     return parser
+
+
+def configure_models(
+    settings_file: Path,
+    *,
+    yes: bool = False,
+    dry_run: bool = False,
+    skip: bool = False,
+    ui: str = "auto",
+    managed_opencode_dir: Path | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], None] | None = None,
+) -> str:
+    """Run the smooth default + 1-3 fallback model setup workflow during installation."""
+    if skip:
+        return "Skipped model setup (--skip-model-setup)."
+    if dry_run:
+        return (
+            f"Would configure default and 0-3 optional fallback models in {settings_file} "
+            "(customize anytime via /opencode-models or `agy-opencode config setup`)."
+        )
+    if yes:
+        return (
+            "Kept default/configured model settings (--yes). "
+            "Customize anytime via /opencode-models or `agy-opencode config setup`."
+        )
+    if input_fn is None and not sys.stdin.isatty():
+        return (
+            "Skipped interactive model setup (non-interactive terminal). "
+            "Customize anytime via /opencode-models or `agy-opencode config setup`."
+        )
+
+    src_dir = REPO_ROOT / "src"
+    if src_dir.is_dir() and str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+    from agy_opencode_mcp.model_setup import run_model_setup_wizard
+
+    ui_mode = ui if ui in {"auto", "window", "cli"} else "auto"
+    result = run_model_setup_wizard(
+        settings_file,
+        ui=ui_mode,  # type: ignore[arg-type]
+        managed_dir=managed_opencode_dir,
+        input_fn=input_fn,
+        output_fn=output_fn,
+    )
+    return result.message
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1009,6 +1066,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 skip=args.skip_opencode,
                 managed_opencode_dir=managed_opencode_dir,
                 settings_file=settings_file,
+            )
+        )
+        print(
+            configure_models(
+                settings_file,
+                yes=args.yes,
+                dry_run=args.dry_run,
+                skip=args.skip_model_setup,
+                ui=args.model_ui,
+                managed_opencode_dir=managed_opencode_dir,
             )
         )
         config_path = (
@@ -1064,7 +1131,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Restart Antigravity to load the MCP server, companion plugin, and standalone skill.")
     print(
         f"Supported OpenCode version: v{get_supported_opencode_version()}. "
-        "Use /opencode-models (or `agy-opencode config`) to customize default and fallback models. "
+        "Use /opencode-models or `agy-opencode config setup` (or `patch --configure-models`) "
+        "to customize your default model and 0-3 optional automatic fallback alternatives. "
         "If an API key needs to be added, do so in OpenCode using the `opencode` command (e.g. `opencode auth login`)."
     )
     return 0

@@ -26,14 +26,33 @@ def extract_model_identity(entry: dict[str, Any]) -> tuple[str, str]:
     return provider, model_id
 
 
+_RATE_LIMIT_HEADER_NAMES = (
+    "retry-after",
+    "retry-after-ms",
+    "x-ratelimit-reset",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-reset-tokens",
+    "ratelimit-reset",
+)
+
+
 class OpenCodeHTTPError(RuntimeError):
     """Raised when the OpenCode HTTP API returns an error status."""
 
-    def __init__(self, status_code: int, message: str, body: str = "") -> None:
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        body: str = "",
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(f"OpenCode HTTP {status_code}: {message}")
         self.status_code = status_code
         self.message = message
         self.body = body
+        self.headers: dict[str, str] = {
+            str(k).lower(): str(v) for k, v in (headers or {}).items()
+        }
 
 
 class OpenCodeClient:
@@ -106,7 +125,12 @@ class OpenCodeClient:
                     msg = str(parsed["message"])
             except ValueError:
                 pass
-            raise OpenCodeHTTPError(resp.status_code, msg, resp.text)
+            rate_headers = {
+                name: str(resp.headers[name])
+                for name in _RATE_LIMIT_HEADER_NAMES
+                if name in resp.headers
+            }
+            raise OpenCodeHTTPError(resp.status_code, msg, resp.text, headers=rate_headers)
         if resp.status_code == 204 or not resp.content:
             return None
         return resp.json()

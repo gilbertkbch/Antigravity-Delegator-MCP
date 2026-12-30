@@ -42,6 +42,7 @@ from .prompts import build_discover_prompt, build_worker_prompt
 from .service import (
     DISCOVER_PERMISSIONS,
     ValidatedOrder,
+    _FallbackExhaustedHTTPError,
     _build_failure_result,
     _discover_failure_result,
     _PausedTurn,
@@ -755,24 +756,22 @@ class WorkerManager:
                         )
                         record.state = "aborted"
                         return
-                    turn = await service._execute_turn(
-                        session_id=order.session_id,
-                        repo_root=order.repo_root,
-                        title=self._title_for(order),
-                        prompt_text=prompt_text,
-                        model=order.model,
-                        limits=order.limits,
-                        authorized_paths=authorized_paths,
-                        on_progress=worker_progress,
-                        on_interaction=None,
-                        daemon_handle=dm,
-                        permissions=(
-                            DISCOVER_PERMISSIONS if isinstance(order, ValidatedDiscoverOrder) else None
-                        ),
-                        lease_owner_id=lease_owner_id,
-                        order=order,
-                        parent_id=parent_id,
-                        on_session_created=worker_session_created,
+                    effective_order, turn, meta = (
+                        await service._execute_turn_with_fallback(
+                            order=order,
+                            title=self._title_for(order),
+                            prompt_text=prompt_text,
+                            authorized_paths=authorized_paths,
+                            on_progress=worker_progress,
+                            on_interaction=None,
+                            daemon_handle=dm,
+                            permissions=(
+                                DISCOVER_PERMISSIONS if isinstance(order, ValidatedDiscoverOrder) else None
+                            ),
+                            lease_owner_id=lease_owner_id,
+                            parent_id=parent_id,
+                            on_session_created=worker_session_created,
+                        )
                     )
                     record.session_id = turn.session_id
                     self._notify()
@@ -780,7 +779,7 @@ class WorkerManager:
                         if dm is not None:
                             service.daemon.retain_paused(dm)
                         record.paused = _PausedTurn(
-                            order=order,
+                            order=effective_order,
                             pre_snapshot=turn.pre_snapshot,
                             authorized_paths=tuple(authorized_paths),
                             since_ts=turn.since_ts,
@@ -798,7 +797,11 @@ class WorkerManager:
                         record.state = "needs_input"
                         self._notify()
                         return
-                    final_res, _is_err = await service._finalize_order_turn(order, turn)
+                    final_res, _is_err = await service._finalize_order_turn(
+                        effective_order,
+                        turn,
+                        meta=meta,
+                    )
                     record.result = final_res
                     record.state = self._map_state(final_res.status)
                     return
@@ -816,6 +819,12 @@ class WorkerManager:
                     )
             record.paused = None
             record.pending_interaction = None
+        except _FallbackExhaustedHTTPError as exc:
+            summary = service._format_transport_error(
+                exc.exc, exc.last_model, meta=exc.meta
+            )
+            record.result = self._failure_result(order, record.session_id or order.session_id, summary)
+            record.state = "failed"
         except (DaemonStartupError, OpenCodeHTTPError) as exc:
             summary = service._format_transport_error(exc, order.model)
             record.result = self._failure_result(order, record.session_id or order.session_id, summary)

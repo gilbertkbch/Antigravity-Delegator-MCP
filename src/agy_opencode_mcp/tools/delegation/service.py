@@ -75,10 +75,14 @@ from ...util.git import (
 from ...util.locks import FileLeaseRegistry, SessionLockManager
 from .prompts import build_discover_prompt, build_worker_prompt
 from .results import (
+    RateLimitEstimate,
     TurnOutcome,
+    estimate_rate_limit_expiry,
     finalize_build_turn,
     finalize_discover_turn,
     format_model_fallback_hint,
+    is_fallback_eligible_error,
+    pick_earliest_retry_estimate,
 )
 from .turns import (
     DEFAULT_BROKEN_SSE_POLL_INTERVAL_S,
@@ -233,6 +237,38 @@ class _ControlOutcome:
     aborted: bool | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _FallbackMeta:
+    """Metadata attached to a turn executed through the automatic fallback chain."""
+
+    fallback_note: str = ""
+    attempted_models: tuple[str, ...] = ()
+    retry_estimate: RateLimitEstimate | None = None
+    no_fallbacks_configured: bool = False
+
+
+class _FallbackExhaustedHTTPError(Exception):
+    """Wrap an `OpenCodeHTTPError` with the full fallback chain metadata."""
+
+    def __init__(
+        self,
+        exc: OpenCodeHTTPError,
+        *,
+        last_model: ModelSpec,
+        meta: _FallbackMeta,
+    ) -> None:
+        super().__init__(str(exc))
+        self.exc = exc
+        self.last_model = last_model
+        self.meta = meta
+
+
+def _model_label(model: ModelSpec) -> str:
+    if model.provider and model.id:
+        return f"{model.provider}/{model.id}"
+    return model.id or "default"
+
+
 class DelegationService:
     """Coordinate validation, execution, interaction resume, and result finalization."""
 
@@ -341,7 +377,9 @@ class DelegationService:
             )
 
         async def _finalize(
-            build_order: ValidatedBuildOrder, turn: TurnOutcome
+            build_order: ValidatedBuildOrder,
+            turn: TurnOutcome,
+            meta: _FallbackMeta,
         ) -> tuple[DelegationResult, bool]:
             return await finalize_build_turn(
                 build_order,
@@ -349,6 +387,11 @@ class DelegationService:
                 archive_dir=self.config.archive_dir,
                 verify_allow_shell=self.config.verify_allow_shell,
                 verify_allowed_commands=self.config.verify_allowed_commands,
+                settings_file=self.config.settings_file,
+                fallback_note=meta.fallback_note,
+                attempted_models=meta.attempted_models,
+                retry_estimate=meta.retry_estimate,
+                no_fallbacks_configured=meta.no_fallbacks_configured,
             )
 
         def _transport_failure(build_order: ValidatedBuildOrder, summary: str) -> DelegationResult:
@@ -402,9 +445,20 @@ class DelegationService:
             return (_discover_failure_result(session_id=session_id, summary=summary), True)
 
         async def _finalize(
-            discover_order: ValidatedDiscoverOrder, turn: TurnOutcome
+            discover_order: ValidatedDiscoverOrder,
+            turn: TurnOutcome,
+            meta: _FallbackMeta,
         ) -> tuple[DiscoveryResult, bool]:
-            return await finalize_discover_turn(discover_order, turn, archive_dir=self.config.archive_dir)
+            return await finalize_discover_turn(
+                discover_order,
+                turn,
+                archive_dir=self.config.archive_dir,
+                settings_file=self.config.settings_file,
+                fallback_note=meta.fallback_note,
+                attempted_models=meta.attempted_models,
+                retry_estimate=meta.retry_estimate,
+                no_fallbacks_configured=meta.no_fallbacks_configured,
+            )
 
         def _transport_failure(discover_order: ValidatedDiscoverOrder, summary: str) -> DiscoveryResult:
             return _discover_failure_result(session_id=discover_order.session_id, summary=summary)
@@ -435,7 +489,9 @@ class DelegationService:
         authorized_paths: Sequence[str],
         on_progress: ProgressCallback | None,
         on_interaction: InteractionCallback | None,
-        finalize: Callable[[_OrderT, TurnOutcome], Awaitable[tuple[_ResultT, bool]]],
+        finalize: Callable[
+            [_OrderT, TurnOutcome, _FallbackMeta], Awaitable[tuple[_ResultT, bool]]
+        ],
         needs_input: Callable[[_OrderT, str, PendingInteraction], _ResultT],
         transport_failure: Callable[[_OrderT, str], _ResultT],
         permissions: list[dict[str, str]] | None = None,
@@ -463,32 +519,44 @@ class DelegationService:
                 prompt_text = prompt_builder(order)
                 try:
                     async with self.daemon.acquire(order.repo_root) as daemon_handle:
-                        turn = await self._execute_turn(
-                            session_id=order.session_id,
-                            repo_root=order.repo_root,
-                            title=title,
-                            prompt_text=prompt_text,
-                            model=order.model,
-                            limits=order.limits,
-                            authorized_paths=authorized_paths,
-                            on_progress=on_progress,
-                            on_interaction=on_interaction,
-                            daemon_handle=daemon_handle,
-                            permissions=permissions,
-                            lease_owner_id=lease_owner_id,
-                            order=order,
+                        effective_order, turn, meta = (
+                            await self._execute_turn_with_fallback(
+                                order=order,
+                                title=title,
+                                prompt_text=prompt_text,
+                                authorized_paths=authorized_paths,
+                                on_progress=on_progress,
+                                on_interaction=on_interaction,
+                                daemon_handle=daemon_handle,
+                                permissions=permissions,
+                                lease_owner_id=lease_owner_id,
+                            )
                         )
                         if turn.pending_interaction is not None:
                             self._record_paused_turn(
-                                order,
+                                effective_order,
                                 turn,
                                 authorized_paths,
                                 daemon_handle,
                                 lease_owner_id=lease_owner_id,
                             )
                             lease_retained_for_pause = True
-                            return needs_input(order, turn.session_id, turn.pending_interaction), False
-                        return await finalize(order, turn)
+                            return needs_input(
+                                effective_order, turn.session_id, turn.pending_interaction
+                            ), False
+                        return await finalize(effective_order, turn, meta)
+                except _FallbackExhaustedHTTPError as exc:
+                    return (
+                        transport_failure(
+                            order,
+                            self._format_transport_error(
+                                exc.exc,
+                                exc.last_model,
+                                meta=exc.meta,
+                            ),
+                        ),
+                        True,
+                    )
                 except (DaemonStartupError, OpenCodeHTTPError) as exc:
                     return transport_failure(order, self._format_transport_error(exc, order.model)), True
             finally:
@@ -1587,11 +1655,210 @@ class DelegationService:
             pending_interaction=interaction,
         )
 
+    def _is_active_default_model(self, model: ModelSpec) -> bool:
+        settings = load_settings(self.config.settings_file)
+        if settings.has_explicit_default:
+            default_provider = settings.default_model.provider
+            default_id = settings.default_model.id
+        else:
+            default_provider = self.config.default_provider
+            default_id = self.config.default_model
+        return (
+            (model.provider or "").lower() == default_provider.lower()
+            and (model.id or "").lower() == default_id.lower()
+        )
+
+    async def _resolve_fallback_candidates(
+        self, primary: ModelSpec, repo_root: Path
+    ) -> list[ModelSpec]:
+        """Return ordered fallback `ModelSpec`s when `primary` is the active default model."""
+        if not self._is_active_default_model(primary):
+            return []
+        settings = load_settings(self.config.settings_file)
+        primary_key = ((primary.provider or "").lower(), (primary.id or "").lower())
+        candidates: list[ModelSpec] = []
+        seen: set[tuple[str, str]] = {primary_key}
+        for option in settings.fallback_models:
+            key = (option.provider.lower(), option.id.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                variants = await self.client.get_model_variants(
+                    option.provider, option.id, directory=repo_root
+                )
+            except Exception:
+                variants = []
+            variant = "high" if "high" in variants else "default"
+            candidates.append(ModelSpec(provider=option.provider, id=option.id, variant=variant))
+        return candidates
+
+    async def _execute_turn_with_fallback(
+        self,
+        *,
+        order: _OrderT,
+        title: str,
+        prompt_text: str,
+        authorized_paths: Sequence[str],
+        on_progress: ProgressCallback | None = None,
+        on_interaction: InteractionCallback | None = None,
+        daemon_handle: DaemonManager | None = None,
+        permissions: list[dict[str, str]] | None = None,
+        lease_owner_id: str | None = None,
+        parent_id: str | None = None,
+        on_session_created: Callable[[str], None] | None = None,
+    ) -> tuple[_OrderT, TurnOutcome, _FallbackMeta]:
+        """Execute a turn, automatically cascading through configured 0-3 fallbacks on rate-limit/model errors.
+
+        Never mutates the persisted `default_model` setting. If no fallbacks are configured or all
+        fallbacks are exhausted, returns/raises metadata with the earliest retry-after estimate so
+        Antigravity (AGY) can take over without delegating again until expiry.
+        """
+        current_model = order.model
+        attempted: list[str] = [_model_label(current_model)]
+        fallbacks: list[ModelSpec] | None = None
+        fallback_idx = 0
+        earliest_est: RateLimitEstimate | None = None
+        is_default = self._is_active_default_model(order.model)
+
+        while True:
+            effective_order = (
+                order if current_model == order.model else replace(order, model=current_model)
+            )
+            try:
+                turn = await self._execute_turn(
+                    session_id=order.session_id,
+                    repo_root=order.repo_root,
+                    title=title,
+                    prompt_text=prompt_text,
+                    model=current_model,
+                    limits=order.limits,
+                    authorized_paths=authorized_paths,
+                    on_progress=on_progress,
+                    on_interaction=on_interaction,
+                    daemon_handle=daemon_handle,
+                    permissions=permissions,
+                    lease_owner_id=lease_owner_id,
+                    order=effective_order,
+                    parent_id=parent_id,
+                    on_session_created=on_session_created,
+                )
+            except OpenCodeHTTPError as exc:
+                err_text = sanitize_text(str(exc), self.daemon.all_secret_values())
+                if is_fallback_eligible_error(
+                    err_text, current_model, settings_file=self.config.settings_file
+                ):
+                    est = estimate_rate_limit_expiry(
+                        err_text,
+                        headers=exc.headers,
+                        body=exc.body,
+                    )
+                    earliest_est = pick_earliest_retry_estimate(earliest_est, est)
+                    if fallbacks is None:
+                        fallbacks = await self._resolve_fallback_candidates(
+                            order.model, order.repo_root
+                        )
+                    if fallback_idx < len(fallbacks):
+                        next_model = fallbacks[fallback_idx]
+                        fallback_idx += 1
+                        attempted.append(_model_label(next_model))
+                        if on_progress is not None:
+                            with contextlib.suppress(Exception):
+                                await on_progress(
+                                    0.0,
+                                    f"Model {_model_label(current_model)} hit a rate-limit/model error; "
+                                    f"switching to fallback {_model_label(next_model)} "
+                                    f"({fallback_idx}/{len(fallbacks)})...",
+                                )
+                        current_model = next_model
+                        continue
+                meta = _FallbackMeta(
+                    attempted_models=tuple(attempted),
+                    retry_estimate=earliest_est,
+                    no_fallbacks_configured=bool(is_default and fallbacks is not None and len(fallbacks) == 0),
+                )
+                raise _FallbackExhaustedHTTPError(
+                    exc, last_model=current_model, meta=meta
+                ) from exc
+
+            if turn.pending_interaction is not None:
+                fallback_note = (
+                    f"[Auto-fallback] Switched from `{attempted[0]}` to `{attempted[-1]}` "
+                    "after rate-limit/model error (active default unchanged)."
+                    if len(attempted) > 1
+                    else ""
+                )
+                return (
+                    effective_order,
+                    turn,
+                    _FallbackMeta(
+                        fallback_note=fallback_note,
+                        attempted_models=tuple(attempted),
+                    ),
+                )
+
+            err_msg = turn.guard.error_message
+            retryable_stream_err = (
+                bool(err_msg)
+                and not turn.timed_out
+                and not turn.guard.is_interrupted
+                and not turn.scope.files_changed
+                and is_fallback_eligible_error(
+                    err_msg or "", current_model, settings_file=self.config.settings_file
+                )
+            )
+            if retryable_stream_err:
+                est = estimate_rate_limit_expiry(err_msg or "")
+                earliest_est = pick_earliest_retry_estimate(earliest_est, est)
+                if fallbacks is None:
+                    fallbacks = await self._resolve_fallback_candidates(
+                        order.model, order.repo_root
+                    )
+                if fallback_idx < len(fallbacks):
+                    next_model = fallbacks[fallback_idx]
+                    fallback_idx += 1
+                    attempted.append(_model_label(next_model))
+                    if on_progress is not None:
+                        with contextlib.suppress(Exception):
+                            await on_progress(
+                                0.0,
+                                f"Model {_model_label(current_model)} failed ({err_msg}); "
+                                f"switching to fallback {_model_label(next_model)} "
+                                f"({fallback_idx}/{len(fallbacks)})...",
+                            )
+                    current_model = next_model
+                    continue
+
+            fallback_note = ""
+            if len(attempted) > 1 and not retryable_stream_err:
+                fallback_note = (
+                    f"[Auto-fallback] Switched from `{attempted[0]}` to `{attempted[-1]}` "
+                    "after rate-limit/model error (active default unchanged)."
+                )
+            return (
+                effective_order,
+                turn,
+                _FallbackMeta(
+                    fallback_note=fallback_note,
+                    attempted_models=tuple(attempted),
+                    retry_estimate=earliest_est if retryable_stream_err else None,
+                    no_fallbacks_configured=bool(
+                        retryable_stream_err
+                        and is_default
+                        and fallbacks is not None
+                        and len(fallbacks) == 0
+                    ),
+                ),
+            )
+
     async def _finalize_order_turn(
         self,
         order: ValidatedOrder,
         turn: TurnOutcome,
+        *,
+        meta: _FallbackMeta | None = None,
     ) -> tuple[DelegationResult | DiscoveryResult, bool]:
+        effective = meta or _FallbackMeta()
         if isinstance(order, ValidatedBuildOrder):
             return await finalize_build_turn(
                 order,
@@ -1599,15 +1866,41 @@ class DelegationService:
                 archive_dir=self.config.archive_dir,
                 verify_allow_shell=self.config.verify_allow_shell,
                 verify_allowed_commands=self.config.verify_allowed_commands,
+                settings_file=self.config.settings_file,
+                fallback_note=effective.fallback_note,
+                attempted_models=effective.attempted_models,
+                retry_estimate=effective.retry_estimate,
+                no_fallbacks_configured=effective.no_fallbacks_configured,
             )
-        return await finalize_discover_turn(order, turn, archive_dir=self.config.archive_dir)
+        return await finalize_discover_turn(
+            order,
+            turn,
+            archive_dir=self.config.archive_dir,
+            settings_file=self.config.settings_file,
+            fallback_note=effective.fallback_note,
+            attempted_models=effective.attempted_models,
+            retry_estimate=effective.retry_estimate,
+            no_fallbacks_configured=effective.no_fallbacks_configured,
+        )
 
     def _format_transport_error(
         self,
         exc: DaemonStartupError | OpenCodeHTTPError,
         model: ModelSpec,
+        *,
+        meta: _FallbackMeta | None = None,
     ) -> str:
         err_summary = sanitize_text(str(exc), self.daemon.all_secret_values())
         if isinstance(exc, OpenCodeHTTPError):
-            err_summary += format_model_fallback_hint(err_summary, model)
+            effective = meta or _FallbackMeta()
+            err_summary += format_model_fallback_hint(
+                err_summary,
+                model,
+                settings_file=self.config.settings_file,
+                attempted_models=effective.attempted_models,
+                retry_estimate=effective.retry_estimate,
+                headers=exc.headers,
+                body=exc.body,
+                no_fallbacks_configured=effective.no_fallbacks_configured,
+            )
         return err_summary

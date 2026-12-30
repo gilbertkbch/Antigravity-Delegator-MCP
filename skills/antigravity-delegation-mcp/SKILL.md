@@ -32,17 +32,18 @@ Do not call `opencode_server_control` with `action="enable"` when the delegation
 4. **Real `verification.command`**: provide a deterministic command (`pytest -q`, `npm test`, etc.). The server (harness) owns verification: it runs the command independently after the Scope Guard passes, truncates the output tail, and redacts runtime secrets before returning or archiving it. The worker is told not to run the full suite itself, so keep the command as targeted as the change allows.
 5. **Explicit `directory` when the server working directory differs**: if the target repository is not the MCP server's working directory, pass `directory` (absolute git repo root) so validation, the Scope Guard, verification, and the worker session all run in the right workspace.
 
-## Model Selection & Rate-Limit Fallback
+## Model Selection & Automatic Rate-Limit Fallback
 
-- **Default model**: Omit `model` by default so the MCP server uses the user's configured default model (initial default: `opencode/deepseek-v4.1-flash-free`, hot-reloaded from `~/.gemini/config/antigravity-delegation-mcp-settings.json` and customizable via `/opencode-models`, `opencode_model_settings`, or `agy-opencode config`).
+- **Default model**: Omit `model` by default so the MCP server uses the user's configured default model (initial default: `opencode/deepseek-v4.1-flash-free`, hot-reloaded from `~/.gemini/config/antigravity-delegation-mcp-settings.json` and customizable via `/opencode-models`, `opencode_model_settings`, `agy-opencode config setup`, or the installer/patcher).
 - **Automatic reasoning variant**: omit `variant` (or leave it at `default`) and the server selects the model's `high` reasoning variant when it is advertised, otherwise the model default. Set `variant` explicitly (`low`/`high`/`max`/`thinking`) only to override.
-- **On out-of-tokens, rate-limit, or model/provider error** (for example, session reports out of tokens, HTTP 429, quota/capacity error, or `session.error`):
-  1. **STOP** automatic retries on the failing model.
-  2. Call `opencode_list_models` to inspect the models and providers currently available in OpenCode as well as the user's configured `default_model` and top-3 `fallback_models`.
-  3. **Trigger the native `ask_question` tool** (never silently switch to another/paid model without approval) offering the user's configured top-3 `fallback_models` in order (the `ask_question` UI automatically adds an "Other" option for a user-designated model).
-  4. Retry with the user's chosen `model={"provider": "<provider>", "id": "<model_id>"}` (resolving the exact provider and model ID from `opencode_list_models`, and reusing `session_id` if a session already exists).
+- **Automatic fallback & AGY handoff on out-of-tokens, rate-limit, or model/provider error**:
+  - When the active default model hits a rate limit, usage cap, or model/provider error (for example, HTTP 429, out of tokens, quota/capacity error, or `session.error`), the MCP server **automatically tries the user's configured 0–3 ordered `fallback_models` (#1 → #2 → #3) without asking** and **without changing the persisted `default_model`**.
+  - Do **not** interrupt the user with `ask_question` for rate-limit fallbacks.
+  - If **no fallbacks are configured** or **every configured fallback fails**, the server returns `[Model fallback exhausted — hand over to Antigravity (AGY)]` along with the **estimated retry/expiry window**. When you see this handoff:
+    1. Take over and complete the current task directly in Antigravity (AGY) instead of retrying delegation.
+    2. Note the reported estimated expiry/retry window and **do not delegate again until that window passes** (or the user updates models via `/opencode-models` or `agy-opencode config setup`).
 - **Adding an API key**: If an API key needs to be added, add it directly in OpenCode using the `opencode` command (for example, `opencode auth login` or `/connect` inside `opencode`).
-- **Customizing Default & Top-3 Fallback Models (`/opencode-models`)**: Use `opencode_model_settings(action="get"|"set"|"reset")` alongside `opencode_list_models` and `ask_question`, or `agy-opencode config` in CLI. Changes hot-reload immediately with zero restart.
+- **Customizing Default & 0–3 Optional Fallback Models (`/opencode-models`)**: Use `opencode_model_settings(action="get"|"set"|"reset")` alongside `opencode_list_models` and `ask_question`, or run `agy-opencode config setup` / `patch.ps1 --configure-models` / `setup.ps1`. Fallbacks are optional (0–3 distinct models in priority order). Changes hot-reload immediately with zero restart.
 
 ## Session Continuity (`session_id`)
 

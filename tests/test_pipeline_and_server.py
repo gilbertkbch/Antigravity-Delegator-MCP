@@ -349,10 +349,10 @@ async def test_default_model_sent_and_rate_limit_prompts_model_fallback(tmp_path
     )
     assert err_429
     assert res_429.status == "failed"
-    assert "Model fallback required" in res_429.summary
+    assert "Model fallback exhausted" in res_429.summary
     assert "opencode_list_models" in res_429.summary
 
-    # SSE session.error surfaces fallback prompt and explicit model override works
+    # SSE session.error surfaces fallback exhaustion and explicit model override works
     backend.mode = "sse_error"
     res_sse, err_sse = await svc.delegate_discover(
         objective="Discover module layout under rate limit.",
@@ -361,7 +361,7 @@ async def test_default_model_sent_and_rate_limit_prompts_model_fallback(tmp_path
     )
     assert err_sse
     assert res_sse.status == "failed"
-    assert "Model fallback required" in res_sse.summary
+    assert "Model fallback exhausted" in res_sse.summary
 
     backend.mode = "good"
     res_paid, err_paid = await svc.delegate_build(
@@ -638,7 +638,7 @@ async def test_fallback_poll_detects_session_error_and_dead_daemon(tmp_path: Pat
     assert is_err
     assert res_err.status == "failed"
     assert "Out of tokens" in res_err.summary
-    assert "Model fallback required" in res_err.summary
+    assert "Model fallback exhausted" in res_err.summary
 
     # 2. Quiet SSE + exited daemon process is detected on fallback poll.
     svc2, backend2 = _wire_service(tmp_path)
@@ -690,7 +690,7 @@ async def test_v25_execution_failed_and_interrupted_sse_statuses(tmp_path: Path)
     assert is_err_fail
     assert res_fail.status == "failed"
     assert "HTTP 429: Rate limit hit" in res_fail.summary
-    assert "Model fallback required" in res_fail.summary
+    assert "Model fallback exhausted" in res_fail.summary
 
     async def interrupted_stream(directory: Path | None = None):  # type: ignore[no-untyped-def]
         yield {"type": "server.connected", "data": {}}

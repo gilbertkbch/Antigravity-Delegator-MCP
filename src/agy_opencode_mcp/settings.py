@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_SETTINGS_FILENAME = "antigravity-delegation-mcp-settings.json"
+MIN_FALLBACK_MODELS = 0
 MAX_FALLBACK_MODELS = 3
 
 
@@ -180,8 +181,14 @@ def normalize_fallback_models(
     *,
     max_items: int = MAX_FALLBACK_MODELS,
     default_provider: str = "opencode",
+    exclude_model: ModelRef | None = None,
 ) -> tuple[FallbackModelOption, ...]:
-    """Validate, deduplicate by `(provider, id)`, and clamp fallback models to `max_items`."""
+    """Validate, deduplicate by `(provider, id)`, exclude `exclude_model`, and clamp to `max_items`."""
+    excluded_key = (
+        (exclude_model.provider.lower(), exclude_model.id.lower())
+        if exclude_model is not None
+        else None
+    )
     seen: set[tuple[str, str]] = set()
     normalized: list[FallbackModelOption] = []
     for raw in items:
@@ -189,6 +196,8 @@ def normalize_fallback_models(
         if parsed is None:
             continue
         key = (parsed.provider.lower(), parsed.id.lower())
+        if excluded_key is not None and key == excluded_key:
+            continue
         if key in seen:
             continue
         seen.add(key)
@@ -196,6 +205,11 @@ def normalize_fallback_models(
         if len(normalized) >= max_items:
             break
     return tuple(normalized)
+
+
+def _default_fallbacks_for(default_model: ModelRef) -> tuple[FallbackModelOption, ...]:
+    filtered = normalize_fallback_models(DEFAULT_FALLBACK_MODELS, exclude_model=default_model)
+    return filtered or DEFAULT_FALLBACK_MODELS
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,9 +293,9 @@ def load_settings(settings_file: Path | None = None) -> DelegationSettings:
 
     raw_fallbacks = data.get("fallback_models")
     if isinstance(raw_fallbacks, list):
-        fallback_models = normalize_fallback_models(raw_fallbacks)
+        fallback_models = normalize_fallback_models(raw_fallbacks, exclude_model=default_model)
     else:
-        fallback_models = DEFAULT_FALLBACK_MODELS
+        fallback_models = _default_fallbacks_for(default_model)
 
     location = OpenCodeLocationRecord.from_raw(data.get("opencode_location"))
     return DelegationSettings(
@@ -320,9 +334,12 @@ def update_model_settings(
         new_default = parsed
         has_explicit = True
 
-    new_fallbacks = current.fallback_models
     if fallback_models is not None:
-        new_fallbacks = normalize_fallback_models(fallback_models)
+        new_fallbacks = normalize_fallback_models(fallback_models, exclude_model=new_default)
+    else:
+        new_fallbacks = normalize_fallback_models(
+            current.fallback_models, exclude_model=new_default
+        )
 
     updated = DelegationSettings(
         schema_version=1,
@@ -390,6 +407,7 @@ __all__ = [
     "DelegationSettings",
     "FallbackModelOption",
     "MAX_FALLBACK_MODELS",
+    "MIN_FALLBACK_MODELS",
     "ModelRef",
     "OpenCodeLocationRecord",
     "default_settings_file",

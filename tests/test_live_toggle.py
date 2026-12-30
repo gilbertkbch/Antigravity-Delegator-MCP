@@ -77,8 +77,8 @@ EXPECTED_TOOL_META: dict[str, dict[str, Any]] = {
         "title": "Customize Default & Top-3 Fallback Models",
         "description": (
             "Read (`action='get'`), update (`action='set'`), or reset (`action='reset'`) the "
-            "persisted default delegation model and top-3 fallback alternatives shown in `ask_question` "
-            "on rate-limit/model errors. Hot-reloads immediately with no restart required."
+            "persisted default delegation model and 0-3 optional ordered automatic fallback alternatives. "
+            "Hot-reloads immediately with no restart required."
         ),
         "annotations": (False, False, True, False),
     },

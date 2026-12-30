@@ -213,6 +213,36 @@ def _run_update(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     payload["command"] = "update"
     payload["mode"] = mode
     rc = 1 if result.overall_status in {"failed", "partial_failure"} else 0
+
+    if not dry_run and not bool(getattr(args, "skip_model_setup", False)):
+        explicit_model_setup = bool(getattr(args, "configure_models", False))
+        should_auto_prompt = (
+            not explicit_model_setup
+            and not bool(getattr(args, "assume_yes", False))
+            and not bool(getattr(args, "json_output", False))
+            and result.overall_status in {"updated", "up_to_date"}
+            and sys.stdin.isatty()
+        )
+        if should_auto_prompt:
+            from .settings import load_settings
+
+            should_auto_prompt = not load_settings(config.settings_file).has_explicit_default
+
+        if explicit_model_setup or should_auto_prompt:
+            from .model_setup import run_model_setup_wizard
+
+            ui_mode = "cli" if getattr(args, "ui", "window") == "cli" else "window"
+            proceed = True
+            if should_auto_prompt and ui_mode == "cli":
+                try:
+                    ans = input("Configure default & fallback delegation models now? [y/N] ").strip().lower()
+                except EOFError:
+                    ans = ""
+                proceed = ans in {"y", "yes"}
+            if proceed:
+                model_res = run_model_setup_wizard(config.settings_file, ui=ui_mode)
+                payload["model_setup"] = model_res.to_dict()
+
     return payload, rc
 
 
@@ -255,17 +285,47 @@ def _run_config(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             0,
         )
     if action == "set-fallbacks":
-        updated = update_model_settings(
-            cfg.settings_file,
-            fallback_models=list(args.models),
-        )
+        raw_models = list(getattr(args, "models", None) or [])
+        if getattr(args, "clear", False) or (
+            len(raw_models) == 1 and raw_models[0].strip().lower() in {"none", "-"}
+        ):
+            raw_models = []
+        try:
+            updated = update_model_settings(
+                cfg.settings_file,
+                fallback_models=raw_models,
+            )
+        except ValueError as exc:
+            return ({"command": "config", "action": "set-fallbacks", "error": str(exc)}, 1)
         return (
             {
                 "command": "config",
                 "action": "set-fallbacks",
                 "settings_file": str(cfg.settings_file),
-                "message": f"Updated top-{len(updated.fallback_models)} fallback model(s).",
+                "message": (
+                    f"Updated top-{len(updated.fallback_models)} fallback model(s)."
+                    if updated.fallback_models
+                    else "Cleared fallback models (rate-limit errors will hand back to Antigravity)."
+                ),
                 **updated.to_dict(),
+            },
+            0,
+        )
+    if action == "setup":
+        from .model_setup import run_model_setup_wizard
+
+        ui_choice = getattr(args, "ui", "auto") or "auto"
+        setup_res = run_model_setup_wizard(cfg.settings_file, ui=ui_choice)
+        return (
+            {
+                "command": "config",
+                "action": "setup",
+                "settings_file": str(cfg.settings_file),
+                "saved": setup_res.saved,
+                "skipped": setup_res.skipped,
+                "ui": setup_res.ui,
+                "message": setup_res.message,
+                **load_settings(cfg.settings_file).to_dict(),
             },
             0,
         )
@@ -344,6 +404,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show approval UI even when all components are up to date.",
     )
     update_parser.add_argument(
+        "--configure-models",
+        action="store_true",
+        dest="configure_models",
+        help="Open the default & fallback model setup workflow after updating.",
+    )
+    update_parser.add_argument(
+        "--skip-model-setup",
+        action="store_true",
+        dest="skip_model_setup",
+        help="Skip prompting for first-time model configuration during update.",
+    )
+    update_parser.add_argument(
         "--json",
         action="store_true",
         dest="json_output",
@@ -367,9 +439,31 @@ def build_parser() -> argparse.ArgumentParser:
     set_def = config_sub.add_parser("set-default", help="Set default model (<provider>/<id>)")
     set_def.add_argument("model", help="Model reference such as opencode/deepseek-v4.1-flash-free")
     set_def.add_argument("--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
-    set_fb = config_sub.add_parser("set-fallbacks", help="Set up to 3 fallback models (<provider>/<id>)")
-    set_fb.add_argument("models", nargs="+", help="1 to 3 fallback model references in priority order")
+    set_fb = config_sub.add_parser(
+        "set-fallbacks", help="Set 0 to 3 fallback models (<provider>/<id>, or --clear / none)"
+    )
+    set_fb.add_argument(
+        "models",
+        nargs="*",
+        help="0 to 3 fallback model references in priority order (or `none` to clear)",
+    )
+    set_fb.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear all fallback models so rate-limit errors hand directly back to Antigravity",
+    )
     set_fb.add_argument("--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
+    setup_cmd = config_sub.add_parser(
+        "setup",
+        help="Interactive setup wizard for default model and 0-3 optional fallback alternatives",
+    )
+    setup_cmd.add_argument(
+        "--ui",
+        choices=("auto", "window", "cli"),
+        default="auto",
+        help="Setup UI mode (default: auto desktop window with CLI fallback).",
+    )
+    setup_cmd.add_argument("--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
     return parser
 
 
@@ -408,6 +502,9 @@ def _emit_update(payload: dict[str, Any], *, json_output: bool) -> None:
             print(f"      Error: {item['error']}")
     if payload.get("restart_required"):
         print("Restart the MCP server to finish applying updates.")
+    model_setup = payload.get("model_setup")
+    if isinstance(model_setup, dict) and model_setup.get("message"):
+        print(model_setup["message"])
 
 
 def _emit(payload: dict[str, Any], *, json_output: bool) -> None:

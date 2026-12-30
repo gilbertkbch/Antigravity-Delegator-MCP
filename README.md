@@ -127,7 +127,7 @@ flowchart TB
 
 - **`/opencode-delegation`** — the standalone skill at [`skills/antigravity-delegation-mcp/SKILL.md`](skills/antigravity-delegation-mcp/SKILL.md) (frontmatter keeps `name: opencode-delegation` so the `/opencode-delegation` command continues to work). Its Step 0 auto-enable is conditional: it only calls `opencode_server_control(action="enable")` (plus `agy plugin enable antigravity-delegation-mcp` if the companion plugin is disabled) when the `delegate_build` / `delegate_discover` tools are missing/disabled or when the user explicitly asks to turn delegation on. When toggled on, it replies with the exact wording: `Opencode delegate has been successfully turned on.` It does not re-enable when the delegation tools are already enabled and available.
 - **`/opencode-delegator-off`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md). It calls `opencode_server_control(action="disable")`, disables the plugin with `agy plugin disable antigravity-delegation-mcp` (or `agy-opencode disable`), and replies with `Opencode delegate has been successfully turned off.`
-- **`/opencode-models`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md). Inspects live models and lets you customize your default delegation model and top-3 fallback alternatives (persisted in `~/.gemini/config/antigravity-delegation-mcp-settings.json`, hot-reloaded with zero restart).
+- **`/opencode-models`** — the companion plugin skill at [`plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md`](plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md). Inspects live models and lets you customize your default delegation model and 0–3 optional ordered automatic fallback alternatives (persisted in `~/.gemini/config/antigravity-delegation-mcp-settings.json`, hot-reloaded with zero restart).
 
 Equivalent CLI controls are available through both `agy-opencode` and `agy-opencode-mcp`:
 
@@ -135,7 +135,8 @@ Equivalent CLI controls are available through both `agy-opencode` and `agy-openc
 agy-opencode status [--json]            # show enabled state, state file, PID file, and PID liveness
 agy-opencode enable                     # persist enabled=true and run `agy plugin enable antigravity-delegation-mcp`
 agy-opencode disable                    # persist enabled=false, clean up daemon PID, disable the plugin
-agy-opencode config show|set-default|set-fallbacks|reset
+agy-opencode config setup|show|set-default|set-fallbacks|reset
+agy-opencode update [--configure-models]
 agy-opencode-mcp status|enable|disable|update|config
 ```
 
@@ -291,7 +292,7 @@ Examples: `agy-opencode update --check --json`, `agy-opencode update --ui cli --
 | `delegate_await` | Block until `mode="any"` or `mode="all"` (default) workers finish or any worker hits `needs_input` (~30s progress heartbeats, `timeout_s=600` default). |
 | `delegate_abort` | Cancel a background worker by `worker_id`, abort its OpenCode session, and release its lease/daemon references. |
 
-> **Targeting & model defaults:** Pass `directory` (absolute git repo root) whenever the target repo differs from the server's working directory. Omitting `model` defaults to `opencode/deepseek-v4.1-flash-free`; omitting `model.variant` (or passing `default`) defaults to `high` reasoning if advertised.
+> **Targeting & model defaults:** Pass `directory` (absolute git repo root) whenever the target repo differs from the server's working directory. Omitting `model` uses your persisted default model (initial default `opencode/deepseek-v4.1-flash-free`); on rate-limit, quota, or model errors, the server automatically cascades through your configured 0–3 optional fallback alternatives (#1 → #2 → #3) without prompting and without changing your active default. If no fallbacks are set or all fallbacks fail, control hands back to Antigravity (AGY) with the rate-limit details and estimated retry/expiry window so it won't delegate again until then. Configure default and fallback models during installation (`setup.ps1`/`setup.sh`), through the patcher (`patch.ps1 --configure-models`), via `agy-opencode config setup`, or in chat via `/opencode-models`. Omitting `model.variant` (or passing `default`) defaults to `high` reasoning if advertised.
 
 ### Background Swarm & Shared SSE Hub (`v0.4.0`)
 

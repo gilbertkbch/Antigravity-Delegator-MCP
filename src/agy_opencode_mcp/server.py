@@ -102,9 +102,12 @@ SERVER_INSTRUCTIONS = (
     "By default, omit `model` so the server uses the user's configured default model (initial default: "
     "`opencode/deepseek-v4.1-flash-free`, customizable via `opencode_model_settings`); when `variant` is omitted "
     "or `default`, the server automatically prefers the model's `high` reasoning variant when it is advertised. "
-    "If that model hits a rate limit or fails, STOP automatic retries, call `opencode_list_models` (which returns "
-    "the active `default_model` and configured top-3 `fallback_models`), and ask the user via `ask_question` "
-    "which alternative model to use. "
+    "When the active default model hits a rate limit, usage cap, or model/provider error, the server automatically "
+    "tries the user's configured 0-3 ordered `fallback_models` (#1 -> #2 -> #3) without prompting and without "
+    "changing the active `default_model`. If no fallbacks are configured or all configured models fail "
+    "(`[Model fallback exhausted — hand over to Antigravity (AGY)]`), take over directly in Antigravity and do "
+    "NOT delegate again until the reported estimated retry/expiry window passes (or the user updates models via "
+    "`/opencode-models` or `agy-opencode config setup`). "
     "If a tool returns `status: \"needs_input\"` with a `pending_interaction`, ask the user via `ask_question` "
     "(or chat) and call `opencode_reply_interaction` to submit the reply and resume the paused turn. "
     "On `scope_violation`, `verification_failed`, `failed`, or `lease_conflict`, STOP automated retries and surface "
@@ -1302,8 +1305,8 @@ def _delegation_tool_specs_from_callables(
                 "title": "Customize Default & Top-3 Fallback Models",
                 "description": (
                     "Read (`action='get'`), update (`action='set'`), or reset (`action='reset'`) the "
-                    "persisted default delegation model and top-3 fallback alternatives shown in `ask_question` "
-                    "on rate-limit/model errors. Hot-reloads immediately with no restart required."
+                    "persisted default delegation model and 0-3 optional ordered automatic fallback alternatives. "
+                    "Hot-reloads immediately with no restart required."
                 ),
                 "annotations": ToolAnnotations(
                     read_only_hint=False,
