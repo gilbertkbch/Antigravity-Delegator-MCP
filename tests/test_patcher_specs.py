@@ -203,7 +203,9 @@ def test_opencode_updater_uses_only_opencode_upgrade_without_npm_fallback(
     assert commands == [["opencode", "upgrade", "2.6.7"]]
 
 
-def test_setup_prompts_permission_with_dynamic_supported_version_before_upgrading() -> None:
+def test_setup_prompts_permission_with_dynamic_supported_version_before_upgrading(
+    tmp_path: Path,
+) -> None:
     setup = _load_script("agy_setup_opencode_prompt_spec", "scripts/setup.py")
     prompts: list[str] = []
     ran: list[list[str]] = []
@@ -226,6 +228,7 @@ def test_setup_prompts_permission_with_dynamic_supported_version_before_upgradin
         opencode_bin="opencode",
         prompt_fn=fake_prompt,
         run_fn=fake_run,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts, "setup must ask user permission before upgrading OpenCode"
     assert "unsupported" in prompts[0].lower()

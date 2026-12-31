@@ -581,7 +581,7 @@ def test_ensure_opencode_existing_binary_skips_managed_install_and_stores_locati
 
 @pytest.mark.parametrize("installed", ["2.6.7", "v2.6.7", "2.7.0", "3.0.0"])
 def test_ensure_opencode_equal_or_newer_does_nothing(
-    installed: str,
+    installed: str, tmp_path: Path
 ) -> None:
     prompts: list[str] = []
     runner, calls = _fake_runner(version_stdout=f"opencode v{installed.lstrip('v')}\n")
@@ -590,6 +590,7 @@ def test_ensure_opencode_equal_or_newer_does_nothing(
         opencode_bin="opencode",
         prompt_fn=lambda message: prompts.append(message) or True,
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts == []
     assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
@@ -597,7 +598,7 @@ def test_ensure_opencode_equal_or_newer_does_nothing(
     assert "no action" in result.lower()
 
 
-def test_ensure_opencode_older_declined_warns_with_manual_upgrade() -> None:
+def test_ensure_opencode_older_declined_warns_with_manual_upgrade(tmp_path: Path) -> None:
     prompts: list[str] = []
     runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
     result = setup.ensure_opencode(
@@ -605,6 +606,7 @@ def test_ensure_opencode_older_declined_warns_with_manual_upgrade() -> None:
         opencode_bin="opencode",
         prompt_fn=lambda message: prompts.append(message) or False,
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts
     assert "unsupported" in prompts[0].lower()
@@ -614,7 +616,7 @@ def test_ensure_opencode_older_declined_warns_with_manual_upgrade() -> None:
     assert "unsupported" in result.lower()
 
 
-def test_ensure_opencode_older_approved_and_yes_run_upgrade() -> None:
+def test_ensure_opencode_older_approved_and_yes_run_upgrade(tmp_path: Path) -> None:
     prompts: list[str] = []
     runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
     result = setup.ensure_opencode(
@@ -622,6 +624,7 @@ def test_ensure_opencode_older_approved_and_yes_run_upgrade() -> None:
         opencode_bin="opencode",
         prompt_fn=lambda message: prompts.append(message) or True,
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts
     assert [cmd for cmd, _ in calls] == [
@@ -639,6 +642,7 @@ def test_ensure_opencode_older_approved_and_yes_run_upgrade() -> None:
         opencode_bin="opencode",
         prompt_fn=lambda message: prompts.append(message) or False,
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts == []
     assert calls[-1][0] == ["opencode", "upgrade", "2.6.7"]
@@ -646,7 +650,7 @@ def test_ensure_opencode_older_approved_and_yes_run_upgrade() -> None:
 
 
 def test_ensure_opencode_older_dry_run_and_noninteractive_skip_upgrade(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     prompts: list[str] = []
     runner, calls = _fake_runner(version_stdout="opencode v2.5.0\n")
@@ -656,6 +660,7 @@ def test_ensure_opencode_older_dry_run_and_noninteractive_skip_upgrade(
         dry_run=True,
         prompt_fn=lambda message: prompts.append(message) or True,
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts == []
     assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
@@ -673,12 +678,15 @@ def test_ensure_opencode_older_dry_run_and_noninteractive_skip_upgrade(
         supported_version="2.6.7",
         opencode_bin="opencode",
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
     assert "opencode upgrade 2.6.7" in result
 
 
-def test_ensure_opencode_uses_dynamic_supported_version_and_prerelease_order() -> None:
+def test_ensure_opencode_uses_dynamic_supported_version_and_prerelease_order(
+    tmp_path: Path,
+) -> None:
     prompts: list[str] = []
     runner, calls = _fake_runner(version_stdout="opencode v2.6.7-beta.1\n")
     result = setup.ensure_opencode(
@@ -686,6 +694,7 @@ def test_ensure_opencode_uses_dynamic_supported_version_and_prerelease_order() -
         opencode_bin="opencode",
         prompt_fn=lambda message: prompts.append(message) or True,
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts and "v2.8.0" in prompts[0]
     assert calls[-1][0] == ["opencode", "upgrade", "2.8.0"]
@@ -701,7 +710,7 @@ def test_ensure_opencode_uses_dynamic_supported_version_and_prerelease_order() -
     ],
 )
 def test_ensure_opencode_detection_error_warns_reinstall_without_upgrade(
-    stdout: str, returncode: int
+    stdout: str, returncode: int, tmp_path: Path
 ) -> None:
     prompts: list[str] = []
     runner, calls = _fake_runner(
@@ -712,6 +721,7 @@ def test_ensure_opencode_detection_error_warns_reinstall_without_upgrade(
         opencode_bin="opencode",
         prompt_fn=lambda message: prompts.append(message) or True,
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert prompts == []
     assert [cmd for cmd, _ in calls] == [["opencode", "--version"]]
@@ -720,7 +730,9 @@ def test_ensure_opencode_detection_error_warns_reinstall_without_upgrade(
     assert "v2.6.7" in result
 
 
-def test_ensure_opencode_detection_exception_and_upgrade_failure_warn() -> None:
+def test_ensure_opencode_detection_exception_and_upgrade_failure_warn(
+    tmp_path: Path,
+) -> None:
     calls: list[list[str]] = []
 
     def raising_runner(cmd, **kwargs):
@@ -731,6 +743,7 @@ def test_ensure_opencode_detection_exception_and_upgrade_failure_warn() -> None:
         supported_version="2.6.7",
         opencode_bin="opencode",
         run_fn=raising_runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert calls == [["opencode", "--version"]]
     assert "error detecting" in result.lower()
@@ -747,13 +760,16 @@ def test_ensure_opencode_detection_exception_and_upgrade_failure_warn() -> None:
         yes=True,
         opencode_bin="opencode",
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert calls[-1][0] == ["opencode", "upgrade", "2.6.7"]
     assert "failed" in result.lower()
     assert "opencode upgrade 2.6.7" in result
 
 
-def test_ensure_opencode_upgrade_failure_strips_ansi_spinner_and_keeps_tail_error() -> None:
+def test_ensure_opencode_upgrade_failure_strips_ansi_spinner_and_keeps_tail_error(
+    tmp_path: Path,
+) -> None:
     spinner = "".join(
         f"\x1b[?25l\x1b[999D\x1b[J\x1b[35m• Upgrading... {i}\x1b[0m\r"
         for i in range(40)
@@ -775,6 +791,7 @@ def test_ensure_opencode_upgrade_failure_strips_ansi_spinner_and_keeps_tail_erro
         yes=True,
         opencode_bin="opencode",
         run_fn=runner,
+        settings_file=tmp_path / "antigravity-delegation-mcp-settings.json",
     )
     assert calls[-1][0] == ["opencode", "upgrade", "2.6.7"]
     assert "failed" in result.lower()
