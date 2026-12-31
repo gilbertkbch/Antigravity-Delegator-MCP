@@ -121,6 +121,8 @@ DISCOVER_PERMISSIONS: list[dict[str, str]] = [
     {"action": "websearch", "resource": "*", "effect": "deny"},
     {"action": "generate_image", "resource": "*", "effect": "deny"},
     {"action": "external_directory", "resource": "*", "effect": "deny"},
+    {"action": "execute", "resource": "*", "effect": "deny"},
+    {"action": "opencode_api", "resource": "*", "effect": "deny"},
 ]
 
 

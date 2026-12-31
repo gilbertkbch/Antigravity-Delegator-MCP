@@ -716,3 +716,22 @@ async def test_v25_execution_failed_and_interrupted_sse_statuses(tmp_path: Path)
     assert res_int.verification_results.skipped is True
     assert res_int.summary.startswith("Turn was interrupted/aborted.")
     await svc.client.close()
+
+
+def test_discover_permissions_deny_execute_and_opencode_api() -> None:
+    from agy_opencode_mcp.tools.delegation.service import DISCOVER_PERMISSIONS
+
+    rules = {(rule["action"], rule["resource"], rule["effect"]) for rule in DISCOVER_PERMISSIONS}
+    assert ("execute", "*", "deny") in rules
+    assert ("opencode_api", "*", "deny") in rules
+    assert ("edit", "*", "deny") in rules
+    assert ("shell", "*", "deny") in rules
+    assert ("subagent", "*", "deny") in rules
+    assert ("webfetch", "*", "deny") in rules
+    assert ("websearch", "*", "deny") in rules
+    assert ("generate_image", "*", "deny") in rules
+    assert ("external_directory", "*", "deny") in rules
+    assert ("read", "*", "allow") in rules
+    assert ("glob", "*", "allow") in rules
+    assert ("grep", "*", "allow") in rules
+    assert ("skill", "*", "allow") in rules
