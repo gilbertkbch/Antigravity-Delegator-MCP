@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agy-opencode-delegation-mcp"
-version = "0.5.0"
+version = "0.5.1"
 description = "Antigravity-Delegator-MCP: persistent, scope-enforced, token-guarded harness delegation MCP server for Google Antigravity"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -31,7 +31,7 @@ Repository = "https://github.com/gilbertkbch/Antigravity-Delegator-MCP"
 Issues = "https://github.com/gilbertkbch/Antigravity-Delegator-MCP/issues"
 
 [tool.agy_opencode_mcp]
-supported_opencode_version = "2.6.7"
+supported_opencode_version = "2.7.0"
 
 [tool.setuptools.packages.find]
 where = ["src"]

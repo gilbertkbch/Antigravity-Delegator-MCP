@@ -63,7 +63,7 @@ def test_supported_opencode_version_single_source_of_truth_parity() -> None:
     with (ROOT / "pyproject.toml").open("rb") as handle:
         pyproject = tomllib.load(handle)
     configured = pyproject["tool"]["agy_opencode_mcp"]["supported_opencode_version"]
-    assert configured == "2.6.7"
+    assert configured == "2.7.0"
     assert DEFAULT_SUPPORTED_OPENCODE_VERSION == configured
     assert get_supported_opencode_version(ROOT) == configured
 

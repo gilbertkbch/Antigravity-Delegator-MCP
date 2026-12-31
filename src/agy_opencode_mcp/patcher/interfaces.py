@@ -20,7 +20,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 DEFAULT_MCP_GITHUB_REPO = "gilbertkbch/Antigravity-Delegator-MCP"
 DEFAULT_MCP_GITHUB_URL = "https://github.com/gilbertkbch/Antigravity-Delegator-MCP"
 DEFAULT_OPENCODE_NPM_PACKAGE = "@opencode/cli"
-DEFAULT_SUPPORTED_OPENCODE_VERSION = "2.6.7"
+DEFAULT_SUPPORTED_OPENCODE_VERSION = "2.7.0"
 # Retained for backward-compatibility with callers importing this symbol.
 DEFAULT_OPENCODE_REGISTRY_URL = "https://registry.npmjs.org/@opencode/cli/latest"
 

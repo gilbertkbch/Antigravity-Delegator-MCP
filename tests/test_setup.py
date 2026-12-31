@@ -442,7 +442,7 @@ def _fake_runner(
 
 
 def test_get_supported_opencode_version_reads_pyproject_and_normalizes(tmp_path: Path) -> None:
-    assert setup.get_supported_opencode_version() == "2.6.7"
+    assert setup.get_supported_opencode_version() == "2.7.0"
 
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(

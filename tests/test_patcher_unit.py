@@ -214,8 +214,8 @@ def test_should_update_to_supported_version_strict_iff() -> None:
 def test_patcher_exports_supported_version_helpers() -> None:
     import agy_opencode_mcp.patcher as patcher
 
-    assert patcher.DEFAULT_SUPPORTED_OPENCODE_VERSION == "2.6.7"
-    assert patcher.get_supported_opencode_version() == "2.6.7"
+    assert patcher.DEFAULT_SUPPORTED_OPENCODE_VERSION == "2.7.0"
+    assert patcher.get_supported_opencode_version() == "2.7.0"
     assert patcher.should_update_to_supported_version("2.6.6", "2.6.7") is True
     assert "should_update_to_supported_version" in patcher.__all__
     assert "get_supported_opencode_version" in patcher.__all__
@@ -379,7 +379,7 @@ def test_opencode_checker_uses_pinned_supported_version_without_http(
         client=_ForbidHttpClient(),
         subprocess_runner=runner_for("opencode v2.6.0\n"),
     ).check()
-    assert pinned.latest_version == "2.6.7"
+    assert pinned.latest_version == "2.7.0"
     assert pinned.update_available is True
 
     # Environment override takes precedence over the repository pin.

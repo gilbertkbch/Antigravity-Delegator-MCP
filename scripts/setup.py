@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SERVER_NAME = "antigravity-delegation-mcp"
 PLUGIN_NAME = "antigravity-delegation-mcp"
 SKILL_NAME = "antigravity-delegation-mcp"
-DEFAULT_SUPPORTED_OPENCODE_VERSION = "2.6.7"
+DEFAULT_SUPPORTED_OPENCODE_VERSION = "2.7.0"
 SUPPORTED_OPENCODE_VERSION_KEY = "supported_opencode_version"
 # Previous-version MCP server registration names. Kept so `--force` upgrades can
 # remove stale entries and avoid duplicate registrations in mcp_config.json.
@@ -123,7 +123,7 @@ def get_supported_opencode_version(pyproject_path: Path | None = None) -> str:
     """Read the supported OpenCode version from ``pyproject.toml``.
 
     Uses ``[tool.agy_opencode_mcp].supported_opencode_version`` and removes
-    any leading ``v``/``V`` prefix. Falls back to the v2.6.7 default when the
+    any leading ``v``/``V`` prefix. Falls back to the v2.7.0 default when the
     file or setting is missing or unreadable.
     """
     path = (
