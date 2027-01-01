@@ -30,6 +30,38 @@ def test_sanitize_text_redacts_ephemeral_secrets_and_tokens() -> None:
     assert "sk-1234567890abcdef1234" not in cleaned
 
 
+def test_sanitize_text_ignores_auth_prose_words_but_redacts_credentials() -> None:
+    prose = (
+        "Basic authentication required",
+        "Basic configuration",
+        "Basic credentials",
+        "Bearer authorization failed",
+        "Bearer authentication failed",
+        "Bearer configuration missing",
+        "Bearer credentials invalid",
+        "Basic Authentication failed",
+        "Basic AUTHORIZATION required",
+        "Basic Configuration missing",
+        "Basic Credentials invalid",
+    )
+    for text in prose:
+        assert sanitize_text(text) == text
+
+    secret_cases = (
+        "Bearer authentication123",
+        "Bearer authentication.secret",
+        "Bearer credentials-token",
+        "Basic c2VjcmV0OnBhc3M=",
+        "Basic YWJjZDEyMzQ=",
+        "Bearer eyJhbGciOiJIUzI1NiJ9.abc.def",
+        "Basic configuration_secret",
+    )
+    for text in secret_cases:
+        cleaned = sanitize_text(text)
+        assert "[REDACTED]" in cleaned
+        assert text.split()[-1] not in cleaned
+
+
 @pytest.mark.asyncio
 async def test_token_guard_suppresses_tool_dumps_caps_and_throttles_progress() -> None:
     guard = TokenGuard(

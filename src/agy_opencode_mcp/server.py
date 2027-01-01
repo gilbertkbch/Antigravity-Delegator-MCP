@@ -1471,7 +1471,15 @@ def _delegation_tool_specs_from_callables(
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the MCP server over stdio, or dispatch CLI control subcommands."""
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] in {"status", "enable", "disable", "update", "config"}:
+    if args and args[0] in {
+        "status",
+        "enable",
+        "disable",
+        "update",
+        "config",
+        "doctor",
+        "logs",
+    }:
         from . import cli
 
         rc = cli.main(args)
@@ -1482,7 +1490,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args = args[1:]
     if args:
         print(
-            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable|update|config]",
+            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable|update|config|doctor|logs]",
             file=sys.stderr,
         )
         raise SystemExit(2)

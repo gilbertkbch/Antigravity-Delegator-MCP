@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from . import diagnostics as _diagnostics
 from .config import ServerConfig
 from .patcher.interactions import (
     AutoApproveInteractor,
@@ -344,6 +345,115 @@ def _run_config(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     return ({"command": "config", "error": f"Unknown config action: {action}"}, 2)
 
 
+def run_doctor(*args: Any, **kwargs: Any) -> Any:
+    """Lazy indirection so tests can monkeypatch either `cli` or `diagnostics`."""
+    return _diagnostics.run_doctor(*args, **kwargs)
+
+
+def export_diagnostic_bundle(*args: Any, **kwargs: Any) -> Any:
+    return _diagnostics.export_diagnostic_bundle(*args, **kwargs)
+
+
+def format_report_text(*args: Any, **kwargs: Any) -> Any:
+    return _diagnostics.format_report_text(*args, **kwargs)
+
+
+def read_log_tail(*args: Any, **kwargs: Any) -> Any:
+    return _diagnostics.read_log_tail(*args, **kwargs)
+
+
+def _run_doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    config = ServerConfig.from_env()
+    directory = Path(args.directory) if getattr(args, "directory", None) else None
+    report = run_doctor(
+        config,
+        directory=directory,
+        live=bool(getattr(args, "live", False)),
+    )
+    payload = report.to_dict()
+    payload["command"] = "doctor"
+    bundle = getattr(args, "bundle", None)
+    rc = 0 if report.ok else 1
+    if bundle:
+        try:
+            bundle_path = export_diagnostic_bundle(report, config, Path(bundle))
+        except OSError as exc:
+            payload["bundle_error"] = str(exc)
+            rc = 1
+        else:
+            payload["bundle_path"] = str(bundle_path)
+    # Stash the text rendering on the namespace so `main` can emit without re-running checks.
+    args._report_text = format_report_text(report)
+    return payload, rc
+
+
+def _emit_doctor(
+    payload: dict[str, Any], report_text: str, *, json_output: bool
+) -> None:
+    if json_output:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    print(report_text)
+    if payload.get("bundle_path"):
+        print(f"Bundle exported: {payload['bundle_path']}")
+    if payload.get("bundle_error"):
+        print(
+            f"error: failed to export bundle: {payload['bundle_error']}",
+            file=sys.stderr,
+        )
+
+
+def _run_logs(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    tail = getattr(args, "tail", 100)
+    if tail < 0:
+        return ({"command": "logs", "error": "--tail must be >= 0"}, 2)
+    config = ServerConfig.from_env()
+    source = getattr(args, "source", "all")
+    if bool(getattr(args, "path_only", False)):
+        data = read_log_tail(config, source=source, tail=0)
+        return (
+            {
+                "command": "logs",
+                "log_dir": data["log_dir"],
+                "source": data["source"],
+                "paths": {
+                    name: entry["path"] for name, entry in data["logs"].items()
+                },
+            },
+            0,
+        )
+    data = read_log_tail(config, source=source, tail=tail)
+    data["command"] = "logs"
+    return data, 0
+
+
+def _emit_logs(
+    payload: dict[str, Any], *, path_only: bool, json_output: bool
+) -> None:
+    if payload.get("error"):
+        if json_output:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(f"error: {payload['error']}", file=sys.stderr)
+        return
+    if json_output:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    if path_only:
+        for path in (payload.get("paths") or {}).values():
+            print(path)
+        return
+    for name, entry in (payload.get("logs") or {}).items():
+        print(f"=== {name} ({entry['path']}) ===")
+        if not entry.get("exists"):
+            print("(missing)")
+        elif not entry.get("lines"):
+            print("(empty)")
+        else:
+            for line in entry["lines"]:
+                print(line)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agy-opencode",
@@ -464,6 +574,56 @@ def build_parser() -> argparse.ArgumentParser:
         help="Setup UI mode (default: auto desktop window with CLI fallback).",
     )
     setup_cmd.add_argument("--json", action="store_true", dest="json_output", default=argparse.SUPPRESS)
+
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Run environment, configuration, and runtime diagnostics",
+    )
+    doctor_parser.add_argument(
+        "--directory",
+        default=None,
+        help="Target repository/directory to diagnose (default: current directory).",
+    )
+    doctor_parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Also run a live OpenCode daemon probe.",
+    )
+    doctor_parser.add_argument(
+        "--bundle",
+        default=None,
+        help="Write a sanitized diagnostic ZIP bundle to this path.",
+    )
+    doctor_parser.add_argument(
+        "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS
+    )
+
+    logs_parser = subparsers.add_parser(
+        "logs",
+        help="Print recent server/daemon log lines",
+    )
+    logs_parser.add_argument(
+        "--source",
+        choices=("server", "daemon", "all"),
+        default="all",
+        help="Which log to read (default: all).",
+    )
+    logs_parser.add_argument(
+        "--tail",
+        type=int,
+        default=100,
+        help="Number of trailing lines to print (default: 100).",
+    )
+    logs_parser.add_argument(
+        "--path",
+        action="store_true",
+        dest="path_only",
+        default=False,
+        help="Print only the resolved log file path(s).",
+    )
+    logs_parser.add_argument(
+        "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS
+    )
     return parser
 
 
@@ -592,6 +752,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if isinstance(loc, dict) and loc.get("path"):
                     kind = "managed" if loc.get("managed") else "external"
                     print(f"OpenCode binary ({kind}): {loc['path']}")
+        return rc
+    elif args.command == "doctor":
+        payload, rc = _run_doctor(args)
+        _emit_doctor(
+            payload,
+            getattr(args, "_report_text", ""),
+            json_output=bool(args.json_output),
+        )
+        return rc
+    elif args.command == "logs":
+        payload, rc = _run_logs(args)
+        _emit_logs(
+            payload,
+            path_only=bool(args.path_only),
+            json_output=bool(args.json_output),
+        )
         return rc
     else:
         parser.print_help()

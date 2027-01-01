@@ -5,9 +5,23 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+_AUTH_PROSE_GUARD = (
+    r"(?!(?:authentication|authorization|configuration|credentials)"
+    r"(?![A-Za-z0-9+/=._-]))"
+)
+
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"Basic\s+[A-Za-z0-9+/=]{12,}", re.IGNORECASE), "Basic [REDACTED]"),
-    (re.compile(r"Bearer\s+[A-Za-z0-9._\-]{12,}", re.IGNORECASE), "Bearer [REDACTED]"),
+    (
+        re.compile(r"Basic\s+" + _AUTH_PROSE_GUARD + r"[A-Za-z0-9+/=]{12,}", re.IGNORECASE),
+        "Basic [REDACTED]",
+    ),
+    (
+        re.compile(
+            r"Bearer\s+" + _AUTH_PROSE_GUARD + r"[A-Za-z0-9._\-]{12,}",
+            re.IGNORECASE,
+        ),
+        "Bearer [REDACTED]",
+    ),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{16,}\b"), "[REDACTED_TOKEN]"),
     (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_KEY]"),
