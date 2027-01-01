@@ -1,0 +1,413 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify-version:
+    name: Verify version metadata
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify tag and package version parity
+        run: |
+          python - <<'PY'
+          import ast
+          import json
+          import os
+          import pathlib
+          import tomllib
+
+          root = pathlib.Path.cwd()
+          version = tomllib.loads(
+              (root / "pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["version"]
+          init_tree = ast.parse(
+              (root / "src/agy_opencode_mcp/__init__.py").read_text(encoding="utf-8")
+          )
+          init_versions = [
+              node.value.value
+              for node in ast.walk(init_tree)
+              if isinstance(node, ast.Assign)
+              and any(
+                  isinstance(target, ast.Name) and target.id == "__version__"
+                  for target in node.targets
+              )
+              and isinstance(node.value, ast.Constant)
+              and isinstance(node.value.value, str)
+          ]
+          assert init_versions == [version], (init_versions, version)
+          plugin_paths = (
+              "plugins/antigravity-delegation-mcp/plugin.json",
+              "src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json",
+          )
+          for relative in plugin_paths:
+              plugin = json.loads((root / relative).read_text(encoding="utf-8"))
+              assert plugin.get("version") == version, (
+                  relative,
+                  plugin.get("version"),
+                  version,
+              )
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref.startswith("refs/tags/v"):
+              tag_version = ref.rsplit("/", 1)[-1][1:]
+              assert tag_version == version, (ref, version)
+          print(f"Version metadata verified: {version}")
+          PY
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    needs:
+      - verify-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+        python-version:
+          - "3.11"
+          - "3.12"
+          - "3.13"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+      - name: Run test suite
+        run: python -m pytest -v
+
+  wheel-smoke:
+    name: Wheel smoke (${{ matrix.os }})
+    needs:
+      - verify-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install build tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build
+      - name: Build wheel and sdist
+        run: python -m build --outdir dist
+      - name: Verify wheel assets and smoke-test install lifecycle
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+
+          ROOT = pathlib.Path.cwd()
+          DIST = ROOT / "dist"
+          EXPECTED_ASSETS = (
+              "agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json",
+              "agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/agents/opencode-worker.md",
+              "agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/rules/AGENTS.md",
+              "agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/skills/opencode-delegator-off/SKILL.md",
+              "agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/skills/opencode-models/SKILL.md",
+              "agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/skills/opencode-delegation-rules/SKILL.md",
+              "agy_opencode_mcp/assets/skills/antigravity-delegation-mcp/SKILL.md",
+          )
+          wheels = sorted(DIST.glob("*.whl"))
+          sdists = sorted(DIST.glob("*.tar.gz"))
+          assert len(wheels) == 1 and len(sdists) == 1, (wheels, sdists)
+          wheel = wheels[0]
+          with zipfile.ZipFile(wheel) as archive:
+              names = set(archive.namelist())
+          for asset in EXPECTED_ASSETS:
+              assert asset in names, f"Wheel missing bundled asset: {asset}"
+
+          temp_root = pathlib.Path(tempfile.mkdtemp(prefix="agy-wheel-smoke-"))
+          try:
+              home = temp_root / "home"
+              home.mkdir(parents=True, exist_ok=True)
+              venv_dir = temp_root / "venv"
+              bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+              env = {
+                  key: value
+                  for key, value in os.environ.items()
+                  if not key.upper().startswith(("OPENCODE_", "DELEGATION_"))
+              }
+              env["HOME"] = str(home)
+              env["USERPROFILE"] = str(home)
+              env["PYTHONUTF8"] = "1"
+
+              def run(args, *, check=True, cwd=None):
+                  completed = subprocess.run(
+                      [str(part) for part in args],
+                      cwd=str(cwd) if cwd is not None else None,
+                      env=env,
+                      capture_output=True,
+                      text=True,
+                      encoding="utf-8",
+                      errors="replace",
+                  )
+                  if check and completed.returncode != 0:
+                      raise AssertionError(
+                          f"Command failed ({completed.returncode}): {args}\n"
+                          f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+                      )
+                  return completed
+
+              run([sys.executable, "-m", "venv", venv_dir])
+              venv_python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+              run([
+                  venv_python,
+                  "-m",
+                  "pip",
+                  "install",
+                  "--disable-pip-version-check",
+                  wheel,
+              ])
+
+              if os.name == "nt":
+                  cli = bin_dir / "agy-opencode.exe"
+                  if not cli.is_file():
+                      cli = bin_dir / "agy-opencode.cmd"
+                  opencode_stub = temp_root / "opencode.cmd"
+                  opencode_stub.write_text(
+                      "@echo off\necho opencode v2.7.0\n",
+                      encoding="ascii",
+                      newline="\r\n",
+                  )
+              else:
+                  cli = bin_dir / "agy-opencode"
+                  opencode_stub = temp_root / "opencode"
+                  opencode_stub.write_text(
+                      "#!/bin/sh\necho opencode v2.7.0\n",
+                      encoding="utf-8",
+                  )
+                  opencode_stub.chmod(0o755)
+              assert cli.is_file(), f"Installed CLI not found: {cli}"
+              env["OPENCODE_BIN"] = str(opencode_stub)
+              env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+
+              repo = temp_root / "repo"
+              repo.mkdir(parents=True, exist_ok=True)
+              run(["git", "init", "-q"], cwd=repo)
+
+              setup_result = run([
+                  cli,
+                  "setup",
+                  "--skip-opencode",
+                  "--skip-model-setup",
+                  "--yes",
+                  "--target-repo",
+                  repo,
+                  "--json",
+              ], cwd=temp_root)
+              assert setup_result.returncode == 0, setup_result.stderr
+              setup_payload = json.loads(setup_result.stdout)
+              assert setup_payload.get("ok") is True, setup_payload
+              assert (home / ".gemini" / "config" / "mcp_config.json").is_file()
+              assert (home / ".gemini" / "config" / "plugins" / "antigravity-delegation-mcp" / "plugin.json").is_file()
+              assert (home / ".gemini" / "config" / "skills" / "antigravity-delegation-mcp" / "SKILL.md").is_file()
+
+              doctor_result = run([
+                  cli,
+                  "doctor",
+                  "--directory",
+                  repo,
+                  "--json",
+              ], cwd=temp_root)
+              assert doctor_result.returncode == 0, doctor_result.stderr
+              doctor_payload = json.loads(doctor_result.stdout)
+              assert doctor_payload.get("ok") is True, doctor_payload
+              checks = {check["name"]: check for check in doctor_payload["checks"]}
+              for name in (
+                  "python_runtime",
+                  "git_environment",
+                  "mcp_config",
+                  "plugin_and_skill",
+                  "state_and_settings",
+                  "opencode_binary",
+                  "runtime_hygiene",
+                  "logs_and_archives",
+              ):
+                  check = checks[name]
+                  if name == "mcp_config" and check["status"] == "warn":
+                      assert (
+                          check.get("detail", {}).get("suspicious_command_path") is True
+                      ), check
+                  else:
+                      assert check["status"] == "pass", check
+
+              logs_result = run([cli, "logs", "--path", "--json"], cwd=temp_root)
+              assert logs_result.returncode == 0, logs_result.stderr
+              logs_payload = json.loads(logs_result.stdout)
+              assert logs_payload.get("command") == "logs", logs_payload
+              log_paths = logs_payload.get("paths") or {}
+              assert set(log_paths) == {"server", "daemon"}, logs_payload
+              assert log_paths["server"].endswith("server.log"), log_paths
+              assert log_paths["daemon"].endswith("daemon.log"), log_paths
+
+              uninstall_result = run([
+                  cli,
+                  "uninstall",
+                  "--target-repo",
+                  repo,
+                  "--json",
+              ], cwd=temp_root)
+              assert uninstall_result.returncode == 0, uninstall_result.stderr
+              uninstall_payload = json.loads(uninstall_result.stdout)
+              assert uninstall_payload.get("ok") is True, uninstall_payload
+              for path in (
+                  home / ".gemini" / "config" / "plugins" / "antigravity-delegation-mcp",
+                  home / ".gemini" / "config" / "skills" / "antigravity-delegation-mcp",
+                  home / ".gemini" / "config" / "agy-opencode-state.json",
+                  home / ".gemini" / "config" / "antigravity-delegation-mcp-settings.json",
+                  home / ".gemini" / "run" / "antigravity-delegation-mcp",
+                  home / ".gemini" / "runtime" / "antigravity-delegation-mcp" / "logs",
+                  home / ".gemini" / "runtime" / "antigravity-delegation-mcp" / "opencode",
+                  home / ".gemini" / "runtime" / "antigravity-delegation-mcp" / "venv",
+              ):
+                  assert not path.exists(), f"Uninstall left behind: {path}"
+              mcp_config = home / ".gemini" / "config" / "mcp_config.json"
+              if mcp_config.exists():
+                  servers = json.loads(
+                      mcp_config.read_text(encoding="utf-8-sig")
+                  ).get("mcpServers", {})
+                  assert "antigravity-delegation-mcp" not in servers, servers
+              gitignore = repo / ".gitignore"
+              if gitignore.exists():
+                  gitignore_text = gitignore.read_text(encoding="utf-8")
+                  assert ".agents/opencode/" not in gitignore_text, gitignore_text
+                  assert ".agents/discovery/" not in gitignore_text, gitignore_text
+          finally:
+              shutil.rmtree(temp_root, ignore_errors=True)
+          print("Wheel smoke test passed on", os.name, "with", wheel.name)
+          PY
+
+  release:
+    name: Build and publish GitHub Release
+    needs:
+      - verify-version
+      - test
+      - wheel-smoke
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build
+      - name: Build distributions
+        run: python -m build --outdir dist
+      - name: Generate deterministic SHA256SUMS.txt
+        run: |
+          python - <<'PY'
+          import hashlib
+          import pathlib
+
+          dist = pathlib.Path("dist")
+          artifacts = sorted(
+              path
+              for path in dist.iterdir()
+              if path.is_file() and path.name != "SHA256SUMS.txt"
+          )
+          assert artifacts, "No distribution artifacts found in dist"
+          lines = []
+          for artifact in artifacts:
+              digest = hashlib.sha256()
+              with artifact.open("rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              lines.append(f"{digest.hexdigest()}  {artifact.name}")
+          (dist / "SHA256SUMS.txt").write_text(
+              "\n".join(lines) + "\n", encoding="utf-8"
+          )
+          print("\n".join(lines))
+          PY
+      - name: Upload distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs:
+      - release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Remove non-distribution files
+        run: python -c "import pathlib; p = pathlib.Path('dist/SHA256SUMS.txt'); p.unlink() if p.exists() else None"
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
