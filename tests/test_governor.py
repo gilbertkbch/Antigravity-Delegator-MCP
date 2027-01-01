@@ -116,6 +116,13 @@ async def _wait_for_queues(client: _FakeClient, count: int, *, timeout: float = 
         await asyncio.sleep(0.005)
 
 
+async def _wait_for_prompts(client: _FakeClient, count: int, *, timeout: float = 1.5) -> None:
+    deadline = time.monotonic() + timeout
+    while len(client.prompts) < count:
+        assert time.monotonic() < deadline, "timed out waiting for prompt send"
+        await asyncio.sleep(0.005)
+
+
 def test_budget_policy_reserve_window_s_examples() -> None:
     policy = BudgetPolicy()
     assert policy.reserve_window_s(1200) == pytest.approx(240.0)
@@ -357,6 +364,7 @@ async def test_resume_inside_reserve_wraps_up_immediately(tmp_path: Path) -> Non
         )
     )
     await _wait_for_queues(client, 2, timeout=1.5)
+    await _wait_for_prompts(client, 1, timeout=1.5)
     assert len(client.prompts) == 1
     assert client.prompts[0]["session_id"] == SID
     assert client.prompts[0]["text"].startswith("BUDGET REACHED")

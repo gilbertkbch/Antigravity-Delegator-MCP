@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -55,6 +56,16 @@ from agy_opencode_mcp.patcher.versions import (
     should_update_to_supported_version,
     should_update_version,
 )
+
+
+class _OsProxy:
+    """Module-local `os` proxy overriding only `name`, delegating everything else."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(os, attr)
 
 
 def _status(
@@ -831,7 +842,7 @@ def test_opencode_updater_failure_includes_lock_hint_on_ebusy_and_windows(
 
     monkeypatch.setattr(updaters.subprocess, "run", failing_run)
 
-    monkeypatch.setattr(updaters.os, "name", "posix")
+    monkeypatch.setattr(updaters, "os", _OsProxy("posix"))
     posix_updater = OpenCodeUpdater(
         opencode_bin="opencode-test",
         runtime_dirs=(tmp_path,),
@@ -852,7 +863,7 @@ def test_opencode_updater_failure_includes_lock_hint_on_ebusy_and_windows(
         return SimpleNamespace(returncode=1, stdout="", stderr="network timeout")
 
     monkeypatch.setattr(updaters.subprocess, "run", timeout_run)
-    monkeypatch.setattr(updaters.os, "name", "nt")
+    monkeypatch.setattr(updaters, "os", _OsProxy("nt"))
     windows_updater = OpenCodeUpdater(
         opencode_bin="opencode-test",
         runtime_dirs=(tmp_path,),

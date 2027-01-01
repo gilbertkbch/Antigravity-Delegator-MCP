@@ -71,6 +71,16 @@ class _FakeProcess:
         return self._exit_code or 0
 
 
+class _OsProxy:
+    """Module-local `os` proxy overriding only `name`, delegating everything else."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, attr: str) -> Any:
+        return getattr(os, attr)
+
+
 class _SlowStdout:
     """Stream whose readline blocks for `delay` seconds before yielding lines."""
 
@@ -913,7 +923,7 @@ def test_windows_tasklist_csv_parsing_and_timeout_fail_safe(
             daemons=(OwnerDaemonEntry(canonical_root="/dead", opencode_pid=5003, port=5555),),
         ),
     )
-    monkeypatch.setattr(state_mod.os, "name", "nt")
+    monkeypatch.setattr(state_mod, "os", _OsProxy("nt"))
     calls: list[list[str]] = []
 
     def csv_run(cmd: list[str], **kwargs: Any) -> Any:

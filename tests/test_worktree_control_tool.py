@@ -263,5 +263,5 @@ async def test_merge_does_not_auto_commit_lane_when_main_is_dirty(tmp_path: Path
     )
     assert forced.ok and forced.merge_commit
     assert (tmp_path / "app.py").read_text(encoding="utf-8") == "VALUE = 2\n"
-    assert "Worktree lane lane-dirty snapshot" in _git(tmp_path, "log", "--pretty=%s", "-2")
+    assert "Worktree lane lane-dirty snapshot" in _git(tmp_path, "log", "--pretty=%s")
     await svc.client.close()

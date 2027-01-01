@@ -53,6 +53,17 @@ def default_plugin_rules_file() -> Path:
     )
 
 
+def _bundled_plugin_rules_file() -> Path:
+    return (
+        Path(__file__).resolve().parent
+        / "assets"
+        / "plugins"
+        / MCP_NAME
+        / "rules"
+        / "AGENTS.md"
+    )
+
+
 def _repo_plugin_rules_file() -> Path:
     return (
         Path(__file__).resolve().parents[2]
@@ -173,6 +184,9 @@ def _read_default_rules_summary(
 ) -> tuple[str, str]:
     """Read the built-in `When to Delegate` section from the plugin AGENTS.md."""
     candidates = [plugin_rules_file or default_plugin_rules_file()]
+    bundled_fallback = _bundled_plugin_rules_file()
+    if bundled_fallback not in candidates:
+        candidates.append(bundled_fallback)
     repo_fallback = _repo_plugin_rules_file()
     if repo_fallback not in candidates:
         candidates.append(repo_fallback)
