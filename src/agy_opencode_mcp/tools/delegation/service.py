@@ -402,6 +402,11 @@ class DelegationService:
                 attempted_models=meta.attempted_models,
                 retry_estimate=meta.retry_estimate,
                 no_fallbacks_configured=meta.no_fallbacks_configured,
+                archive_max_total_bytes=getattr(self.config, "archive_max_total_bytes", 0),
+                archive_max_age_days=getattr(self.config, "archive_max_age_days", 0),
+                archive_max_tool_output_chars=getattr(
+                    self.config, "archive_max_tool_output_chars", 0
+                ),
             )
 
         def _transport_failure(build_order: ValidatedBuildOrder, summary: str) -> DelegationResult:
@@ -468,6 +473,11 @@ class DelegationService:
                 attempted_models=meta.attempted_models,
                 retry_estimate=meta.retry_estimate,
                 no_fallbacks_configured=meta.no_fallbacks_configured,
+                archive_max_total_bytes=getattr(self.config, "archive_max_total_bytes", 0),
+                archive_max_age_days=getattr(self.config, "archive_max_age_days", 0),
+                archive_max_tool_output_chars=getattr(
+                    self.config, "archive_max_tool_output_chars", 0
+                ),
             )
 
         def _transport_failure(discover_order: ValidatedDiscoverOrder, summary: str) -> DiscoveryResult:
@@ -1996,6 +2006,11 @@ class DelegationService:
                 attempted_models=effective.attempted_models,
                 retry_estimate=effective.retry_estimate,
                 no_fallbacks_configured=effective.no_fallbacks_configured,
+                archive_max_total_bytes=getattr(self.config, "archive_max_total_bytes", 0),
+                archive_max_age_days=getattr(self.config, "archive_max_age_days", 0),
+                archive_max_tool_output_chars=getattr(
+                    self.config, "archive_max_tool_output_chars", 0
+                ),
             )
         return await finalize_discover_turn(
             order,
@@ -2006,6 +2021,11 @@ class DelegationService:
             attempted_models=effective.attempted_models,
             retry_estimate=effective.retry_estimate,
             no_fallbacks_configured=effective.no_fallbacks_configured,
+            archive_max_total_bytes=getattr(self.config, "archive_max_total_bytes", 0),
+            archive_max_age_days=getattr(self.config, "archive_max_age_days", 0),
+            archive_max_tool_output_chars=getattr(
+                self.config, "archive_max_tool_output_chars", 0
+            ),
         )
 
     def _format_transport_error(

@@ -355,7 +355,14 @@ class DaemonManager:
         self._notify_state_change()
 
         if proc.stderr is not None:
-            self._stderr_task = asyncio.create_task(self._drain_stream(proc.stderr, echo=True))
+            self._stderr_task = asyncio.create_task(
+                self._drain_stream(
+                    proc.stderr,
+                    echo=True,
+                    line_sink=self._stderr_line_sink(proc.pid),
+                    sanitize_fn=self._sanitize_stderr_line,
+                )
+            )
 
         port, password = await self._intercept_stdout(proc)
         self._port = port
@@ -480,9 +487,56 @@ class DaemonManager:
     def _remove_pid_file(self) -> None:
         remove_pid_file(self.config.pid_file)
 
+    def _stderr_line_sink(
+        self, pid: int | None
+    ) -> Callable[[str], None] | None:
+        """Build a per-line stderr sink that appends sanitized output to `daemon.log`."""
+        if getattr(self.config, "log_dir", None) is None:
+            return None
+        try:
+            # Local import: breaks the logging_setup -> stream -> contract ->
+            # daemon -> manager -> logging_setup import cycle.
+            from ..logging_setup import get_daemon_log_writer
+
+            writer = get_daemon_log_writer(self.config)
+        except Exception:
+            writer = None
+        if writer is None:
+            return None
+
+        def _sink(line: str) -> None:
+            try:
+                writer.write_line(
+                    line,
+                    pid=pid,
+                    canonical_root=self._canonical_root,
+                    secrets=self.credentials.secret_values(),
+                )
+            except Exception:
+                return
+
+        return _sink
+
+    def _sanitize_stderr_line(self, line: str) -> str:
+        """Redact daemon credentials and generic token patterns from one stderr line."""
+        # Local import: avoids a module-level cycle via stream/__init__.
+        from ..stream.sanitize import sanitize_text
+
+        return sanitize_text(line, self.credentials.secret_values())
+
     @staticmethod
-    async def _drain_stream(stream: object, *, echo: bool = False) -> None:
-        """Consume a subprocess pipe in a background thread, optionally echoing lines to stderr."""
+    async def _drain_stream(
+        stream: object,
+        *,
+        echo: bool = False,
+        line_sink: Callable[[str], None] | None = None,
+        sanitize_fn: Callable[[str], str] | None = None,
+    ) -> None:
+        """Consume a subprocess pipe in a background thread, optionally echoing lines to stderr.
+
+        When `sanitize_fn` is given, echoed lines are sanitized first; if sanitization fails the
+        line is not echoed at all (never fall back to raw text).
+        """
 
         def _read_all() -> None:
             readline = getattr(stream, "readline", None)
@@ -492,8 +546,22 @@ class DaemonManager:
                 line = readline()
                 if not line:
                     break
+                if line_sink is not None:
+                    try:
+                        line_sink(line)
+                    except Exception:
+                        pass
                 if echo:
-                    print(f"[opencode] {line}", end="", file=sys.stderr)
+                    out_line = line
+                    if sanitize_fn is not None:
+                        try:
+                            out_line = sanitize_fn(line)
+                        except Exception:
+                            continue
+                    try:
+                        print(f"[opencode] {out_line}", end="", file=sys.stderr)
+                    except Exception:
+                        pass
 
         with contextlib.suppress(Exception):
             await asyncio.to_thread(_read_all)

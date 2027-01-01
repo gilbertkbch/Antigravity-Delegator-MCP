@@ -45,6 +45,7 @@ from .delegation_rules import (
     write_delegation_policy,
 )
 from .harness.opencode import OpenCodeHarnessAdapter
+from .logging_setup import configure_server_logging
 from .patcher.interactions import (
     AutoApproveInteractor,
     McpElicitationInteractor,
@@ -385,7 +386,7 @@ async def _startup_update_check(config: ServerConfig) -> None:
         raise
     except Exception:
         cancelled.set()
-        logger.debug("Startup update check failed", exc_info=True)
+        logger.warning("Startup update check failed", exc_info=True)
 
 
 def _tool_result(payload: dict[str, Any], *, is_error: bool) -> CallToolResult:
@@ -505,16 +506,16 @@ class _ToolToggleController:
             try:
                 await workers.abort_all(reason="delegator disabled")
             except Exception:
-                logger.debug("Aborting swarm workers failed", exc_info=True)
+                logger.warning("Aborting swarm workers failed", exc_info=True)
         async with self._toggle_lock:
             if generation != self._toggle_generation:
                 return False
         try:
             idle = await self._daemon.wait_until_idle(timeout_s=DRAIN_TIMEOUT_S)
             if not idle:
-                logger.debug("Draining timed out after %.1fs; stopping pooled daemons.", DRAIN_TIMEOUT_S)
+                logger.warning("Draining timed out after %.1fs; stopping pooled daemons.", DRAIN_TIMEOUT_S)
         except Exception:
-            logger.debug("Draining active turns failed", exc_info=True)
+            logger.warning("Draining active turns failed", exc_info=True)
         async with self._toggle_lock:
             if generation != self._toggle_generation:
                 return False
@@ -658,13 +659,20 @@ async def _periodic_idle_eviction(pool: DaemonPool, interval_s: float) -> None:
         try:
             await pool.evict_idle()
         except Exception:
-            logger.debug("Periodic idle daemon eviction failed", exc_info=True)
+            logger.warning("Periodic idle daemon eviction failed", exc_info=True)
 
 
 def create_server(config: ServerConfig | None = None) -> MCPServer:
     """Create and configure the `Antigravity-Delegator-MCP` server."""
     cfg = config or ServerConfig.from_env()
     daemon = DaemonPool(cfg)
+    server_log_path: Path | None = None
+    try:
+        server_log_path = configure_server_logging(
+            cfg, secrets_provider=daemon.all_secret_values
+        )
+    except Exception:
+        server_log_path = None
     client = OpenCodeClient(daemon)
     harness = OpenCodeHarnessAdapter(daemon, client, cfg)
     service = DelegationService(cfg, daemon, client, harness=harness)
@@ -866,11 +874,11 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
             try:
                 await daemon.wait_until_idle(timeout_s=DRAIN_TIMEOUT_S)
             except Exception:
-                logger.debug("Draining pooled daemons before update failed", exc_info=True)
+                logger.warning("Draining pooled daemons before update failed", exc_info=True)
             try:
                 await daemon.stop_all()
             except Exception:
-                logger.debug("Stopping pooled daemons before update failed", exc_info=True)
+                logger.warning("Stopping pooled daemons before update failed", exc_info=True)
 
         def _drain_callback() -> Any:
             try:
@@ -880,7 +888,7 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
                     future = asyncio.run_coroutine_threadsafe(_drain(), main_loop)
                     future.result(timeout=DRAIN_TIMEOUT_S + 5.0)
                 except Exception:
-                    logger.debug("Update daemon drain callback failed", exc_info=True)
+                    logger.warning("Update daemon drain callback failed", exc_info=True)
                 return None
             return _drain()
 
@@ -893,7 +901,7 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
             try:
                 save_cached_update_plan(plan, cfg.update_cache_file)
             except Exception:
-                logger.debug("Saving update cache failed", exc_info=True)
+                logger.warning("Saving update cache failed", exc_info=True)
             return plan
 
         return await asyncio.to_thread(_run)
@@ -938,12 +946,12 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
             try:
                 save_cached_update_plan(result.plan, cfg.update_cache_file)
             except Exception:
-                logger.debug("Saving update cache failed", exc_info=True)
+                logger.warning("Saving update cache failed", exc_info=True)
             payload = result.to_dict()
             is_error = result.overall_status in {"failed", "partial_failure"}
             return _tool_result(payload, is_error=is_error)
         except Exception as exc:
-            logger.debug("Patcher control action failed", exc_info=True)
+            logger.warning("Patcher control action failed", exc_info=True)
             return _tool_result({"error": str(exc)}, is_error=True)
 
     async def opencode_server_control(
@@ -1162,10 +1170,14 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer) -> AsyncIterator[AppState]:
+        logger.info(
+            "Antigravity-Delegator-MCP server starting (log=%s)",
+            server_log_path if server_log_path is not None else "disabled",
+        )
         try:
             await asyncio.to_thread(cleanup_dead_owner_daemons, cfg.runtime_dir)
         except Exception:
-            logger.debug("Owner manifest sweep failed", exc_info=True)
+            logger.warning("Owner manifest sweep failed", exc_info=True)
         watcher_task = asyncio.create_task(controller.watch_state_file(initial_state_signature))
         mcp._state_watcher_task = watcher_task
         evict_task: asyncio.Task[None] | None = None
@@ -1204,7 +1216,7 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
                 except asyncio.CancelledError:
                     pass
                 except Exception:
-                    logger.debug("background task stopped with error", exc_info=True)
+                    logger.warning("background task stopped with error", exc_info=True)
             if mcp._state_watcher_task is watcher_task:
                 mcp._state_watcher_task = None
             if mcp._idle_evict_task is evict_task:
@@ -1214,14 +1226,15 @@ def create_server(config: ServerConfig | None = None) -> MCPServer:
             try:
                 await workers.shutdown(reason="server shutdown")
             except Exception:
-                logger.debug("Swarm worker shutdown failed", exc_info=True)
+                logger.warning("Swarm worker shutdown failed", exc_info=True)
             try:
                 await service.release_paused_turns()
             except Exception:
-                logger.debug("Paused-turn lease cleanup failed", exc_info=True)
+                logger.warning("Paused-turn lease cleanup failed", exc_info=True)
             await client.close()
             await daemon.stop_all()
             await daemon.remove_manifest()
+            logger.info("Antigravity-Delegator-MCP server shutting down")
 
     mcp.set_lifespan(lifespan)
     return mcp

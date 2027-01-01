@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import os
+import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,10 @@ from ..util.git import (
     resolve_canonical_repo_root_sync,
     resolve_git_common_dir_sync,
 )
-from ..util.locks import CrossProcessFileLock
+from ..util.locks import CrossProcessFileLock, FileLockTimeoutError
+
+_PRUNE_LOCK_TIMEOUT_S = 5.0
+_SECONDS_PER_DAY = 86400.0
 
 
 def _coerce_float(value: Any) -> float | None:
@@ -158,7 +163,26 @@ def _render_user_message(msg: dict[str, Any], extra_secrets: Iterable[str]) -> l
     return ["```text\n" + sanitize_text(str(text), extra_secrets) + "\n```"]
 
 
-def _render_tool_block(block: dict[str, Any], extra_secrets: Iterable[str]) -> list[str]:
+def _truncate_tool_output(raw_out: str, max_tool_output_chars: int) -> str:
+    if max_tool_output_chars <= 0 or len(raw_out) <= max_tool_output_chars:
+        return raw_out
+    original_len = len(raw_out)
+    head_len = (max_tool_output_chars * 2) // 3
+    tail_len = max_tool_output_chars - head_len
+    head = raw_out[:head_len]
+    tail = raw_out[original_len - tail_len :] if tail_len > 0 else ""
+    marker = (
+        f"[archived tool output truncated: kept {head_len + tail_len} "
+        f"of {original_len} chars]"
+    )
+    return f"{head}\n{marker}\n{tail}"
+
+
+def _render_tool_block(
+    block: dict[str, Any],
+    extra_secrets: Iterable[str],
+    max_tool_output_chars: int = 0,
+) -> list[str]:
     tool_name = sanitize_text(str(block.get("tool") or block.get("name") or "tool"), extra_secrets)
     state = block.get("state") if isinstance(block.get("state"), dict) else {}
     status = sanitize_text(str(state.get("status", "done")), extra_secrets)
@@ -170,11 +194,16 @@ def _render_tool_block(block: dict[str, Any], extra_secrets: Iterable[str]) -> l
     lines = [tool_line]
     if state.get("output"):
         raw_out = sanitize_text(str(state["output"]), extra_secrets)
+        raw_out = _truncate_tool_output(raw_out, max_tool_output_chars)
         lines.append(f"  <details><summary>output</summary>\n\n```text\n{raw_out}\n```\n\n</details>")
     return lines
 
 
-def _render_assistant_message(msg: dict[str, Any], extra_secrets: Iterable[str]) -> list[str]:
+def _render_assistant_message(
+    msg: dict[str, Any],
+    extra_secrets: Iterable[str],
+    max_tool_output_chars: int = 0,
+) -> list[str]:
     content = msg.get("content") if isinstance(msg.get("content"), list) else []
     lines: list[str] = []
     for block in content:
@@ -184,13 +213,17 @@ def _render_assistant_message(msg: dict[str, Any], extra_secrets: Iterable[str])
         if btype == "text" and block.get("text"):
             lines.append(sanitize_text(str(block["text"]), extra_secrets))
         elif btype == "tool":
-            lines.extend(_render_tool_block(block, extra_secrets))
+            lines.extend(_render_tool_block(block, extra_secrets, max_tool_output_chars))
         elif btype == "reasoning" and block.get("text"):
             lines.append(f"- _Reasoning:_ {sanitize_text(str(block['text'])[:500], extra_secrets)}")
     return lines
 
 
-def _render_messages_markdown(messages: list[dict[str, Any]], extra_secrets: Iterable[str]) -> str:
+def _render_messages_markdown(
+    messages: list[dict[str, Any]],
+    extra_secrets: Iterable[str],
+    max_tool_output_chars: int = 0,
+) -> str:
     if not messages:
         return "_No messages retrieved from OpenCode._\n"
     lines: list[str] = []
@@ -200,7 +233,7 @@ def _render_messages_markdown(messages: list[dict[str, Any]], extra_secrets: Ite
         if raw_type == "user":
             lines.extend(_render_user_message(msg, extra_secrets))
         elif raw_type == "assistant":
-            lines.extend(_render_assistant_message(msg, extra_secrets))
+            lines.extend(_render_assistant_message(msg, extra_secrets, max_tool_output_chars))
         else:
             lines.append("```json\n" + sanitize_text(json.dumps(msg, indent=2), extra_secrets) + "\n```")
         lines.append("")
@@ -246,14 +279,171 @@ def _write_archive_canonical(
     content: str,
     append: bool,
     lock_key: str,
-) -> str:
+) -> tuple[str, Path]:
     """Write an archive record into the canonical main repo root under a per-session OS lock."""
     target_root = _canonical_target_root(repo_root)
     target = target_root.joinpath(archive_dir, *rel_parts)
     lock_path = _archive_lock_path(repo_root, lock_key)
     with CrossProcessFileLock(lock_path):
         _write_archive_sync(target, header, content, append=append)
-    return _rel_or_abs(target_root, target)
+    return _rel_or_abs(target_root, target), target
+
+
+def _resolve_key(path: str | Path) -> str:
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _unlink_ignore_errors(path: Path) -> bool:
+    try:
+        path.unlink()
+        return True
+    except (OSError, PermissionError):
+        return False
+
+
+def prune_archives_sync(
+    repo_root: Path,
+    archive_dir: str,
+    *,
+    max_total_bytes: int,
+    max_age_days: int,
+    protect_paths: Iterable[str | Path] = (),
+    now: float | None = None,
+) -> list[Path]:
+    """Prune archived `*.md` conversation files by age and total-size LRU bounds."""
+    repo_path = Path(repo_root)
+    try:
+        common_dir = resolve_git_common_dir_sync(repo_path)
+        lock_dir = common_dir
+        lock_path = common_dir / "agy-opencode-archive-prune.lock"
+    except GitError:
+        lock_dir = repo_path.resolve() / archive_dir / ".locks"
+        lock_path = lock_dir / "prune.lock"
+
+    lock = CrossProcessFileLock(lock_path, timeout_s=_PRUNE_LOCK_TIMEOUT_S)
+    try:
+        with lock:
+            return _prune_archives_locked(
+                repo_path,
+                archive_dir,
+                max_total_bytes=max_total_bytes,
+                max_age_days=max_age_days,
+                protect_paths=protect_paths,
+                now=now,
+                lock_dir=lock_dir,
+                lock_path=lock_path,
+            )
+    except (FileLockTimeoutError, OSError):
+        return []
+
+
+def _prune_archives_locked(
+    repo_root: Path,
+    archive_dir: str,
+    *,
+    max_total_bytes: int,
+    max_age_days: int,
+    protect_paths: Iterable[str | Path],
+    now: float | None,
+    lock_dir: Path,
+    lock_path: Path,
+) -> list[Path]:
+    canonical_root = _canonical_target_root(repo_root)
+    protected = {_resolve_key(path) for path in protect_paths if path}
+    now_ts = time.time() if now is None else float(now)
+
+    scan_dirs = (
+        canonical_root.joinpath(archive_dir, "opencode", "sessions"),
+        canonical_root.joinpath(archive_dir, "discovery"),
+    )
+    candidates: list[tuple[Path, float, int]] = []
+    for directory in scan_dirs:
+        try:
+            if not directory.is_dir():
+                continue
+            md_files = list(directory.glob("*.md"))
+        except OSError:
+            continue
+        for candidate in md_files:
+            try:
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                stat_result = candidate.stat()
+            except OSError:
+                continue
+            candidates.append((candidate, stat_result.st_mtime, stat_result.st_size))
+
+    deleted: list[Path] = []
+    remaining: list[tuple[Path, float, int]] = []
+    if max_age_days > 0:
+        cutoff = now_ts - max_age_days * _SECONDS_PER_DAY
+        for path, mtime, size in candidates:
+            if mtime < cutoff and _resolve_key(path) not in protected:
+                if _unlink_ignore_errors(path):
+                    deleted.append(path)
+                    continue
+            remaining.append((path, mtime, size))
+    else:
+        remaining = list(candidates)
+
+    if max_total_bytes > 0:
+        total = sum(size for _, _, size in remaining)
+        if total > max_total_bytes:
+            deletable = sorted(
+                (
+                    entry
+                    for entry in remaining
+                    if _resolve_key(entry[0]) not in protected
+                ),
+                key=lambda entry: entry[1],
+            )
+            for path, _mtime, size in deletable:
+                if total <= max_total_bytes:
+                    break
+                if _unlink_ignore_errors(path):
+                    total -= size
+                    deleted.append(path)
+
+    if max_age_days > 0:
+        cutoff = now_ts - max_age_days * _SECONDS_PER_DAY
+        try:
+            lock_candidates = list(lock_dir.glob("agy-opencode-archive-*.lock"))
+        except OSError:
+            lock_candidates = []
+        prune_lock_key = _resolve_key(lock_path)
+        for lock_file in lock_candidates:
+            try:
+                if lock_file.is_symlink() or not lock_file.is_file():
+                    continue
+                if _resolve_key(lock_file) == prune_lock_key:
+                    continue
+                if lock_file.stat().st_mtime < cutoff:
+                    _unlink_idle_lock(lock_file)
+            except (OSError, PermissionError):
+                continue
+
+    return deleted
+
+
+def _unlink_idle_lock(lock_file: Path) -> None:
+    """Delete a stale per-session lock file only if no process currently holds it."""
+    probe = CrossProcessFileLock(lock_file, timeout_s=0)
+    try:
+        probe.acquire_sync(timeout_s=0)
+    except (FileLockTimeoutError, OSError):
+        return  # held by a live writer (or inaccessible): leave it alone
+    try:
+        if os.name != "nt":
+            # POSIX permits unlinking while we hold the flock, closing the reuse race.
+            _unlink_ignore_errors(lock_file)
+    finally:
+        probe.release_sync()
+    if os.name == "nt":
+        # Windows cannot delete a file with an open handle, so unlink after releasing.
+        _unlink_ignore_errors(lock_file)
 
 
 def _rel_or_abs(repo_root: Path, path: Path) -> str:
@@ -283,6 +473,7 @@ def _audit_tail_sections(
     messages: list[dict[str, Any]],
     summary_heading: str,
     pre_tool_sections: Sequence[str] = (),
+    max_tool_output_chars: int = 0,
 ) -> list[str]:
     """Compose the sections shared by session and discovery audit records."""
     parts = [_token_usage_block(token_usage, telemetry)]
@@ -293,7 +484,10 @@ def _audit_tail_sections(
     if tool_trace:
         parts.append("### Tool Call Trace\n" + "\n".join(f"- `{t}`" for t in tool_trace) + "\n")
     parts.append(f"### {summary_heading}\n" + sanitize_text(summary, extra_secrets) + "\n")
-    parts.append("### Full Session Transcript\n" + _render_messages_markdown(messages, extra_secrets))
+    parts.append(
+        "### Full Session Transcript\n"
+        + _render_messages_markdown(messages, extra_secrets, max_tool_output_chars)
+    )
     return parts
 
 
@@ -315,6 +509,9 @@ async def archive_session_turn(
     session_meta: dict[str, Any] | None = None,
     extra_secrets: Iterable[str] = (),
     telemetry: TurnTelemetry | None = None,
+    max_total_bytes: int = 0,
+    max_age_days: int = 0,
+    max_tool_output_chars: int = 0,
 ) -> str:
     """Append a turn audit record to `.agents/opencode/sessions/<session_id>.md`."""
     now = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -349,10 +546,11 @@ async def archive_session_turn(
             messages=messages,
             summary_heading="Executive Summary",
             pre_tool_sections=verification_sections,
+            max_tool_output_chars=max_tool_output_chars,
         )
     )
 
-    return await asyncio.to_thread(
+    rel_path, target_path = await asyncio.to_thread(
         _write_archive_canonical,
         repo_root=repo_root,
         archive_dir=archive_dir,
@@ -362,6 +560,19 @@ async def archive_session_turn(
         append=True,
         lock_key=session_id,
     )
+    if max_total_bytes > 0 or max_age_days > 0:
+        try:
+            await asyncio.to_thread(
+                prune_archives_sync,
+                repo_root,
+                archive_dir,
+                max_total_bytes=max_total_bytes,
+                max_age_days=max_age_days,
+                protect_paths=(target_path,),
+            )
+        except Exception:
+            pass
+    return rel_path
 
 
 async def archive_discovery_turn(
@@ -381,6 +592,9 @@ async def archive_discovery_turn(
     session_meta: dict[str, Any] | None = None,
     extra_secrets: Iterable[str] = (),
     telemetry: TurnTelemetry | None = None,
+    max_total_bytes: int = 0,
+    max_age_days: int = 0,
+    max_tool_output_chars: int = 0,
 ) -> str:
     """Write discovery findings and transcript to `.agents/discovery/<timestamp>_<session_id>.md`."""
     now = dt.datetime.now(dt.timezone.utc)
@@ -403,10 +617,11 @@ async def archive_discovery_turn(
             summary=summary,
             messages=messages,
             summary_heading="Findings Summary",
+            max_tool_output_chars=max_tool_output_chars,
         )
     )
 
-    return await asyncio.to_thread(
+    rel_path, target_path = await asyncio.to_thread(
         _write_archive_canonical,
         repo_root=repo_root,
         archive_dir=archive_dir,
@@ -416,3 +631,16 @@ async def archive_discovery_turn(
         append=False,
         lock_key=session_id,
     )
+    if max_total_bytes > 0 or max_age_days > 0:
+        try:
+            await asyncio.to_thread(
+                prune_archives_sync,
+                repo_root,
+                archive_dir,
+                max_total_bytes=max_total_bytes,
+                max_age_days=max_age_days,
+                protect_paths=(target_path,),
+            )
+        except Exception:
+            pass
+    return rel_path

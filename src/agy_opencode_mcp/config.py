@@ -21,7 +21,19 @@ from .state import default_runtime_dir, default_state_file
 
 DEFAULT_PROVIDER = "opencode"
 DEFAULT_MODEL = "deepseek-v4.1-flash-free"
+DEFAULT_LOG_LEVEL = "INFO"
+DEFAULT_LOG_MAX_BYTES = 5_242_880
+DEFAULT_LOG_BACKUP_COUNT = 3
+DEFAULT_LOG_MAX_TOTAL_BYTES = 41_943_040
+DEFAULT_ARCHIVE_MAX_TOTAL_BYTES = 104_857_600
+DEFAULT_ARCHIVE_MAX_AGE_DAYS = 30
+DEFAULT_ARCHIVE_MAX_TOOL_OUTPUT_CHARS = 50_000
 _TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def default_log_dir() -> Path:
+    """Return the default directory for rotated, sanitized runtime log files."""
+    return Path.home() / ".gemini" / "runtime" / "antigravity-delegation-mcp" / "logs"
 
 _NumberT = TypeVar("_NumberT", int, float)
 
@@ -96,6 +108,14 @@ class ServerConfig:
     update_cache_file: Path = field(default_factory=default_update_cache_file)
     settings_file: Path = field(default_factory=default_settings_file)
     managed_opencode_dir: Path = field(default_factory=default_managed_opencode_dir)
+    log_dir: Path = field(default_factory=default_log_dir)
+    log_level: str = DEFAULT_LOG_LEVEL
+    log_max_bytes: int = DEFAULT_LOG_MAX_BYTES
+    log_backup_count: int = DEFAULT_LOG_BACKUP_COUNT
+    log_max_total_bytes: int = DEFAULT_LOG_MAX_TOTAL_BYTES
+    archive_max_total_bytes: int = DEFAULT_ARCHIVE_MAX_TOTAL_BYTES
+    archive_max_age_days: int = DEFAULT_ARCHIVE_MAX_AGE_DAYS
+    archive_max_tool_output_chars: int = DEFAULT_ARCHIVE_MAX_TOOL_OUTPUT_CHARS
 
     @classmethod
     def from_env(cls, default_directory: Path | None = None) -> "ServerConfig":
@@ -134,6 +154,44 @@ class ServerConfig:
             Path(managed_opencode_raw).expanduser()
             if managed_opencode_raw is not None
             else default_managed_opencode_dir()
+        )
+        log_dir_raw = _env_value("DELEGATION_LOG_DIR")
+        log_dir = (
+            Path(log_dir_raw).expanduser()
+            if log_dir_raw is not None
+            else default_log_dir()
+        )
+        log_level = (_env_value("DELEGATION_LOG_LEVEL") or DEFAULT_LOG_LEVEL).upper()
+        log_max_bytes = max(
+            0, _env_number("DELEGATION_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES, int)
+        )
+        log_backup_count = max(
+            0, _env_number("DELEGATION_LOG_BACKUP_COUNT", DEFAULT_LOG_BACKUP_COUNT, int)
+        )
+        log_max_total_bytes = max(
+            0, _env_number("DELEGATION_LOG_MAX_TOTAL_BYTES", DEFAULT_LOG_MAX_TOTAL_BYTES, int)
+        )
+        archive_max_total_bytes = max(
+            0,
+            _env_number(
+                "DELEGATION_ARCHIVE_MAX_TOTAL_BYTES",
+                DEFAULT_ARCHIVE_MAX_TOTAL_BYTES,
+                int,
+            ),
+        )
+        archive_max_age_days = max(
+            0,
+            _env_number(
+                "DELEGATION_ARCHIVE_MAX_AGE_DAYS", DEFAULT_ARCHIVE_MAX_AGE_DAYS, int
+            ),
+        )
+        archive_max_tool_output_chars = max(
+            0,
+            _env_number(
+                "DELEGATION_ARCHIVE_MAX_TOOL_OUTPUT_CHARS",
+                DEFAULT_ARCHIVE_MAX_TOOL_OUTPUT_CHARS,
+                int,
+            ),
         )
         return cls(
             opencode_bin=_env_value("OPENCODE_BIN"),
@@ -174,6 +232,14 @@ class ServerConfig:
             update_cache_file=update_cache_file,
             settings_file=settings_file,
             managed_opencode_dir=managed_opencode_dir,
+            log_dir=log_dir,
+            log_level=log_level,
+            log_max_bytes=log_max_bytes,
+            log_backup_count=log_backup_count,
+            log_max_total_bytes=log_max_total_bytes,
+            archive_max_total_bytes=archive_max_total_bytes,
+            archive_max_age_days=archive_max_age_days,
+            archive_max_tool_output_chars=archive_max_tool_output_chars,
         )
 
     @property

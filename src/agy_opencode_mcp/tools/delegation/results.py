@@ -731,6 +731,9 @@ async def finalize_build_turn(
     attempted_models: Sequence[str] | None = None,
     retry_estimate: RateLimitEstimate | None = None,
     no_fallbacks_configured: bool = False,
+    archive_max_total_bytes: int = 0,
+    archive_max_age_days: int = 0,
+    archive_max_tool_output_chars: int = 0,
 ) -> tuple[DelegationResult, bool]:
     """Run verification, archival, and summary capping for a completed/stopped build turn."""
     terminal = _resolve_terminal_status(turn, fail_only_if_no_changes=True)
@@ -787,6 +790,9 @@ async def finalize_build_turn(
         session_meta=turn.session_meta,
         extra_secrets=turn.secrets,
         telemetry=report.telemetry,
+        max_total_bytes=archive_max_total_bytes,
+        max_age_days=archive_max_age_days,
+        max_tool_output_chars=archive_max_tool_output_chars,
     )
     combined_summary = finalize_summary(
         capture=report.prelim,
@@ -832,6 +838,9 @@ async def finalize_discover_turn(
     attempted_models: Sequence[str] | None = None,
     retry_estimate: RateLimitEstimate | None = None,
     no_fallbacks_configured: bool = False,
+    archive_max_total_bytes: int = 0,
+    archive_max_age_days: int = 0,
+    archive_max_tool_output_chars: int = 0,
 ) -> tuple[DiscoveryResult, bool]:
     """Run archival and summary capping for a completed/stopped discovery turn."""
     terminal = _resolve_terminal_status(turn)
@@ -859,6 +868,9 @@ async def finalize_discover_turn(
         session_meta=turn.session_meta,
         extra_secrets=turn.secrets,
         telemetry=report.telemetry,
+        max_total_bytes=archive_max_total_bytes,
+        max_age_days=archive_max_age_days,
+        max_tool_output_chars=archive_max_tool_output_chars,
     )
     disc_summary = finalize_summary(
         capture=report.prelim,
