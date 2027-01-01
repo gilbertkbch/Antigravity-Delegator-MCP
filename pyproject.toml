@@ -33,8 +33,20 @@ Issues = "https://github.com/gilbertkbch/Antigravity-Delegator-MCP/issues"
 [tool.agy_opencode_mcp]
 supported_opencode_version = "2.7.0"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+agy_opencode_mcp = [
+    "assets/plugins/antigravity-delegation-mcp/*",
+    "assets/plugins/antigravity-delegation-mcp/agents/*",
+    "assets/plugins/antigravity-delegation-mcp/rules/*",
+    "assets/plugins/antigravity-delegation-mcp/skills/*/*",
+    "assets/skills/antigravity-delegation-mcp/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

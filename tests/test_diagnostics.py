@@ -430,7 +430,7 @@ def test_plugin_and_skill_pass_missing_and_version_warn(
     stale_check = _check(stale_report, "plugin_and_skill")
     assert stale_check.status == "warn"
     assert stale_check.detail["plugin_version"] == "0.0.0"
-    assert stale_check.remediation == "python scripts/setup.py"
+    assert stale_check.remediation == "agy-opencode setup --force"
 
 
 def test_state_and_settings_defaults_custom_and_corrupt(

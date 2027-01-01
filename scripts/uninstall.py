@@ -6,8 +6,11 @@ uninstall.sh launchers locate a compatible Python interpreter before invoking it
 It reverses the changes made by scripts/setup.py: MCP registration, the companion
 plugin, standalone skill, settings/state files, MCP-managed global delegation
 policy rules under `~/.gemini/config/rules/`, MCP-managed OpenCode binary ONLY
-inside `~/.gemini/runtime/antigravity-delegation-mcp/opencode/`, optional target
-.gitignore entries, and the optional virtual environment.
+inside `~/.gemini/runtime/antigravity-delegation-mcp/opencode/`, the managed
+runtime virtual environment ONLY inside
+`~/.gemini/runtime/antigravity-delegation-mcp/venv/`, rotated logs ONLY inside
+`~/.gemini/runtime/antigravity-delegation-mcp/logs/` (unless `--keep-logs`),
+optional target .gitignore entries, and the optional repository `.venv`.
 """
 
 from __future__ import annotations
@@ -299,13 +302,69 @@ def uninstall_config_rules(rules_dir: Path, *, dry_run: bool = False) -> str:
     return "\n".join(messages) if messages else f"Global delegation policy rules are already absent: {rules_dir}"
 
 
+def default_managed_opencode_dir() -> Path:
+    return Path.home() / ".gemini" / "runtime" / RUNTIME_DIRNAME / "opencode"
+
+
+def default_managed_venv_dir() -> Path:
+    raw = os.environ.get("DELEGATION_RUNTIME_VENV_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".gemini" / "runtime" / RUNTIME_DIRNAME / "venv"
+
+
+def default_log_dir() -> Path:
+    raw = os.environ.get("DELEGATION_LOG_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".gemini" / "runtime" / RUNTIME_DIRNAME / "logs"
+
+
+def _cleanup_runtime_parent(parent: Path) -> None:
+    """Remove the managed runtime parent directory only when it is empty."""
+    try:
+        if parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
+    except OSError:
+        pass
+
+
+def _normalize_managed_path(path: Path) -> Path:
+    """Expand user, reject '..' traversal segments, and normalize a managed path."""
+    raw = Path(path).expanduser()
+    if ".." in raw.parts:
+        raise UninstallError(
+            f"Refusing to remove path containing '..' traversal: {raw}."
+        )
+    return Path(os.path.normpath(str(raw)))
+
+
+def _is_current_python_in_venv(venv_dir: Path) -> bool:
+    """Return True if the currently executing interpreter lives inside ``venv_dir``."""
+    try:
+        resolved_venv = Path(venv_dir).expanduser().resolve()
+    except OSError:
+        resolved_venv = Path(venv_dir).expanduser()
+    for raw in (sys.executable, sys.prefix):
+        if not raw:
+            continue
+        try:
+            if Path(raw).expanduser().parent.resolve().is_relative_to(resolved_venv):
+                return True
+            if Path(raw).expanduser().resolve().is_relative_to(resolved_venv):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def uninstall_managed_opencode(managed_opencode_dir: Path, *, dry_run: bool = False) -> str:
     """Remove ONLY the MCP-managed OpenCode directory (`.../antigravity-delegation-mcp/opencode`).
 
     Safety invariant: NEVER removes any externally installed user OpenCode binary
     or shared global OpenCode config/data (`~/.config/opencode`, `~/.local/share/opencode`).
     """
-    resolved = Path(managed_opencode_dir).expanduser()
+    resolved = _normalize_managed_path(managed_opencode_dir)
     parts = [p.lower() for p in resolved.parts]
     if len(parts) < 2 or parts[-2:] != [RUNTIME_DIRNAME.lower(), "opencode"]:
         raise UninstallError(
@@ -315,12 +374,47 @@ def uninstall_managed_opencode(managed_opencode_dir: Path, *, dry_run: bool = Fa
     message = _remove_managed_dir(resolved, "MCP-managed OpenCode binary", dry_run=dry_run)
     # Clean up the parent `~/.gemini/runtime/antigravity-delegation-mcp/` if now empty.
     if not dry_run:
-        parent = resolved.parent
-        try:
-            if parent.is_dir() and not any(parent.iterdir()):
-                parent.rmdir()
-        except OSError:
-            pass
+        _cleanup_runtime_parent(resolved.parent)
+    return message
+
+
+def uninstall_managed_venv(managed_venv_dir: Path, *, dry_run: bool = False) -> str:
+    """Remove ONLY the MCP-managed runtime venv (`.../antigravity-delegation-mcp/venv`).
+
+    Safety invariant: NEVER removes any externally managed or arbitrary virtual
+    environment outside the dedicated managed runtime directory.
+    """
+    resolved = _normalize_managed_path(managed_venv_dir)
+    parts = [p.lower() for p in resolved.parts]
+    if len(parts) < 2 or parts[-2:] != [RUNTIME_DIRNAME.lower(), "venv"]:
+        raise UninstallError(
+            "Refusing to remove non-managed virtual environment path: "
+            f"{resolved} (expected .../antigravity-delegation-mcp/venv)."
+        )
+    message = _remove_managed_dir(
+        resolved, "MCP-managed runtime virtual environment", dry_run=dry_run
+    )
+    if not dry_run:
+        _cleanup_runtime_parent(resolved.parent)
+    return message
+
+
+def uninstall_log_dir(log_dir: Path, *, dry_run: bool = False) -> str:
+    """Remove ONLY the MCP runtime log directory (`.../antigravity-delegation-mcp/logs`).
+
+    Safety invariant: NEVER removes arbitrary directories outside the dedicated
+    managed runtime directory.
+    """
+    resolved = _normalize_managed_path(log_dir)
+    parts = [p.lower() for p in resolved.parts]
+    if len(parts) < 2 or parts[-2:] != [RUNTIME_DIRNAME.lower(), "logs"]:
+        raise UninstallError(
+            "Refusing to remove non-managed log directory: "
+            f"{resolved} (expected .../antigravity-delegation-mcp/logs)."
+        )
+    message = _remove_managed_dir(resolved, "MCP runtime log directory", dry_run=dry_run)
+    if not dry_run:
+        _cleanup_runtime_parent(resolved.parent)
     return message
 
 
@@ -404,6 +498,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Show changes without writing files")
     parser.add_argument(
+        "--keep-logs",
+        action="store_true",
+        dest="keep_logs",
+        help="Keep rotated runtime logs under ~/.gemini/runtime/antigravity-delegation-mcp/logs",
+    )
+    parser.add_argument(
         "--remove-venv",
         action="store_true",
         help="Also remove the repository .venv and editable-install metadata",
@@ -425,6 +525,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--settings-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--rules-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--managed-opencode-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--managed-venv-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--log-dir", type=Path, help=argparse.SUPPRESS)
     return parser
 
 
@@ -470,6 +572,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     managed_opencode_dir = (
         args.managed_opencode_dir
         or home / ".gemini" / "runtime" / RUNTIME_DIRNAME / "opencode"
+    ).expanduser()
+    managed_venv_dir = (
+        args.managed_venv_dir
+        or default_managed_venv_dir()
+    ).expanduser()
+    log_dir = (
+        args.log_dir
+        or default_log_dir()
     ).expanduser()
 
     # Previous-version cleanup only targets default locations when the caller did not
@@ -517,6 +627,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(uninstall_mcp_cache(mcp_cache_dir, dry_run=args.dry_run))
         print(uninstall_runtime_dir(runtime_dir, dry_run=args.dry_run))
         print(uninstall_managed_opencode(managed_opencode_dir, dry_run=args.dry_run))
+        if _is_current_python_in_venv(managed_venv_dir):
+            print(
+                "Skipped removing active managed runtime venv while running inside it: "
+                f"{managed_venv_dir}. Exit this environment and delete that folder "
+                "(or run uninstall from an external Python) to finish cleanup."
+            )
+        else:
+            print(uninstall_managed_venv(managed_venv_dir, dry_run=args.dry_run))
+        if args.keep_logs:
+            print(f"Kept MCP runtime log directory (--keep-logs): {log_dir}")
+        else:
+            print(uninstall_log_dir(log_dir, dry_run=args.dry_run))
         for legacy_dir in legacy_plugin_dirs:
             if legacy_dir.is_symlink() or legacy_dir.exists():
                 print(uninstall_plugin(legacy_dir, dry_run=args.dry_run))
@@ -551,6 +673,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"MCP schema cache: {mcp_cache_dir}")
     print(f"Runtime directory: {runtime_dir}")
     print(f"MCP-managed OpenCode directory: {managed_opencode_dir}")
+    print(f"MCP-managed runtime venv: {managed_venv_dir}")
+    if args.keep_logs:
+        print(f"MCP runtime logs (kept): {log_dir}")
+    else:
+        print(f"MCP runtime logs: {log_dir}")
     if not args.dry_run:
         print(
             "Restart Antigravity to apply removal of the MCP server, "

@@ -316,9 +316,38 @@ def test_incompatible_venv_requires_explicit_recreate(
     venv = tmp_path / ".venv"
     venv.mkdir()
     with pytest.raises(setup.SetupError, match="--recreate-venv"):
-        setup.prepare_venv(dev=False, recreate=False, dry_run=True)
-    setup.prepare_venv(dev=False, recreate=True, dry_run=True)
+        setup.prepare_venv(dev=False, recreate=False, dry_run=True, editable=True)
+    setup.prepare_venv(dev=False, recreate=True, dry_run=True, editable=True)
     assert venv.exists(), "dry-run must not remove the existing environment"
+
+
+def test_prepare_venv_defaults_to_managed_runtime_venv_and_preserves_editable_dev_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(setup, "REPO_ROOT", tmp_path)
+
+    managed_venv = fake_home / ".gemini" / "runtime" / "antigravity-delegation-mcp" / "venv"
+    assert setup.prepare_venv(dev=False, recreate=False, dry_run=True) == setup.entrypoint_path(
+        managed_venv
+    )
+    assert not managed_venv.exists()
+    output = capsys.readouterr().out
+    assert str(managed_venv) in output
+    assert "non-editable (managed runtime) mode" in output
+
+    assert setup.prepare_venv(dev=False, recreate=False, dry_run=True, editable=True) == (
+        setup.entrypoint_path(tmp_path / ".venv")
+    )
+    assert setup.prepare_venv(dev=True, recreate=False, dry_run=True) == setup.entrypoint_path(
+        tmp_path / ".venv"
+    )
+
+    parser = setup.build_parser()
+    assert parser.parse_args(["--editable"]).editable is True
+    custom_venv = tmp_path / "custom-venv"
+    assert parser.parse_args(["--venv-dir", str(custom_venv)]).venv_dir == custom_venv
 
 
 def test_plugin_install_retries_transient_permission_error(

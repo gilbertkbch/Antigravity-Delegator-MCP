@@ -261,12 +261,14 @@ def _canonical_target_root(repo_root: Path) -> Path:
         return repo_root.resolve()
 
 
-def _archive_lock_path(repo_root: Path, lock_key: str) -> Path:
+def _archive_lock_path(
+    repo_root: Path, lock_key: str, archive_dir: str = ".agents"
+) -> Path:
     """Return the per-session OS lock file path shared by all worktrees of a repo."""
     try:
         common = resolve_git_common_dir_sync(repo_root)
     except GitError:
-        common = repo_root.resolve() / ".agents" / ".locks"
+        common = repo_root.resolve() / archive_dir / ".locks"
     return common / f"agy-opencode-archive-{lock_key}.lock"
 
 
@@ -283,7 +285,7 @@ def _write_archive_canonical(
     """Write an archive record into the canonical main repo root under a per-session OS lock."""
     target_root = _canonical_target_root(repo_root)
     target = target_root.joinpath(archive_dir, *rel_parts)
-    lock_path = _archive_lock_path(repo_root, lock_key)
+    lock_path = _archive_lock_path(repo_root, lock_key, archive_dir)
     with CrossProcessFileLock(lock_path):
         _write_archive_sync(target, header, content, append=append)
     return _rel_or_abs(target_root, target), target

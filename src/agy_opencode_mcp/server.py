@@ -1479,6 +1479,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "config",
         "doctor",
         "logs",
+        "setup",
+        "uninstall",
     }:
         from . import cli
 
@@ -1490,7 +1492,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args = args[1:]
     if args:
         print(
-            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable|update|config|doctor|logs]",
+            "[agy-opencode-mcp] usage: agy-opencode-mcp [serve|status|enable|disable|update|config|doctor|logs|setup|uninstall]",
             file=sys.stderr,
         )
         raise SystemExit(2)

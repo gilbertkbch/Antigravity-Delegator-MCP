@@ -316,6 +316,56 @@ def _is_git_checkout(root: Path) -> bool:
     return (root / ".git").exists()
 
 
+_WHEEL_INSTALL_GUIDANCE = (
+    "This installation appears to be a wheel/non-checkout install. Upgrade via "
+    "`pipx upgrade agy-opencode-delegation-mcp` (or "
+    "`uv tool upgrade agy-opencode-delegation-mcp`), then rerun "
+    "`agy-opencode setup --force`."
+)
+
+
+def _is_wheel_install(
+    root: Path,
+    *,
+    explicit_repo_root: bool,
+    package_file: Path | None = None,
+) -> bool:
+    """Detect wheel / site-packages installs before downloading or extracting archives."""
+    if (
+        (root / ".git").exists()
+        or (root / "scripts" / "setup.py").is_file()
+        or (root / "pyproject.toml").is_file()
+    ):
+        return False
+    if root.name.lower() in {"site-packages", "dist-packages"}:
+        return True
+    if (root / "site-packages").is_dir() or (root / "dist-packages").is_dir():
+        return True
+    if not explicit_repo_root:
+        try:
+            pkg_parts = {
+                part.lower()
+                for part in Path(package_file or __file__).resolve().parts
+            }
+        except OSError:
+            pkg_parts = {part.lower() for part in Path(package_file or __file__).parts}
+        if "site-packages" in pkg_parts or "dist-packages" in pkg_parts:
+            return True
+    return False
+
+
+def _python_is_inside_repo_venv(python_bin: str, root: Path) -> bool:
+    """True only when ``python_bin`` resides inside ``root / '.venv'``."""
+    try:
+        # Resolve the parent directory (not the binary symlink itself) so POSIX
+        # venv interpreters symlinked to system Python still match `root/.venv`.
+        python_parent = Path(python_bin).expanduser().parent.resolve()
+        venv_root = (Path(root) / ".venv").resolve()
+        return python_parent.is_relative_to(venv_root)
+    except (OSError, ValueError):
+        return False
+
+
 class McpUpdater:
     """Update the AGY MCP repository via Git fast-forward or a safe archive."""
 
@@ -379,6 +429,32 @@ class McpUpdater:
         raw_target = status.latest_version
         target = str(raw_target).strip() if raw_target is not None else None
         root = self._resolve_repo_root()
+        explicit_repo_root = self.repo_root is not None or bool(
+            (os.environ.get("DELEGATION_REPO_ROOT") or "").strip()
+        )
+        if _is_wheel_install(root, explicit_repo_root=explicit_repo_root):
+            if dry_run:
+                _notify(
+                    observer,
+                    "mcp",
+                    "dry_run",
+                    "Wheel install detected; upgrade externally via pipx/uv tool.",
+                )
+                return ComponentPatchResult(
+                    component="mcp",
+                    previous_version=previous,
+                    target_version=target,
+                    new_version=previous,
+                    status="dry_run",
+                    steps=("dry_run", "wheel_install_external_upgrade"),
+                    restart_required=False,
+                )
+            return self._failed(
+                status,
+                target,
+                ["wheel_install"],
+                _WHEEL_INSTALL_GUIDANCE,
+            )
         if dry_run:
             steps = ["dry_run"]
             steps.append(
@@ -601,13 +677,23 @@ class McpUpdater:
                 status,
                 target,
                 steps + ["setup_missing"],
-                f"Setup script not found: {setup_script}",
+                (
+                    f"Setup script not found: {setup_script}. This installation appears "
+                    "to be a wheel/non-checkout install. Upgrade via "
+                    "`pipx upgrade agy-opencode-delegation-mcp` (or "
+                    "`uv tool upgrade agy-opencode-delegation-mcp`), then rerun "
+                    "`agy-opencode setup --force`."
+                ),
             )
         python_bin = self._python_bin or sys.executable
-        _notify(observer, "mcp", "setup", "Running scripts/setup.py --force")
+        setup_args = ["--force"]
+        if _python_is_inside_repo_venv(python_bin, root):
+            setup_args.append("--editable")
+        setup_label = "scripts/setup.py " + " ".join(setup_args)
+        _notify(observer, "mcp", "setup", f"Running {setup_label}")
         try:
             setup_res = _run_command(
-                [python_bin, str(setup_script), "--force"],
+                [python_bin, str(setup_script), *setup_args],
                 cwd=root,
                 timeout=self._setup_timeout,
             )
@@ -616,14 +702,14 @@ class McpUpdater:
                 status,
                 target,
                 steps + ["setup_failed"],
-                f"scripts/setup.py --force failed: {exc}",
+                f"{setup_label} failed: {exc}",
             )
         if setup_res.returncode != 0:
             return self._failed(
                 status,
                 target,
                 steps + ["setup_failed"],
-                "scripts/setup.py --force failed: "
+                f"{setup_label} failed: "
                 + (_proc_output(setup_res) or str(setup_res.returncode)),
             )
         steps.append("setup_complete")

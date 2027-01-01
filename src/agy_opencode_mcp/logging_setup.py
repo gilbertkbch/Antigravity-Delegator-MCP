@@ -90,7 +90,7 @@ class SanitizingFormatter(logging.Formatter):
         try:
             return sanitize_text(text, self._provider_secrets())
         except Exception:
-            return text
+            return "[log record redacted: sanitization failed]"
 
 
 def _iter_log_files(log_dir: Path) -> Iterable[tuple[Path, float, int]]:
@@ -187,6 +187,7 @@ class LockedRotatingFileHandler(logging.handlers.RotatingFileHandler):
         # rollover/enforcement) so the per-record budget check is a cheap `tell()`.
         self._other_bytes: int | None = None
         self._cap_exhausted = False
+        self._pending_record_bytes = 0
         if formatter is not None:
             self.setFormatter(formatter)
 
@@ -205,6 +206,27 @@ class LockedRotatingFileHandler(logging.handlers.RotatingFileHandler):
             pass
         self.stream = None
         self._ensure_stream_open()
+
+    def shouldRollover(self, record: logging.LogRecord) -> int:
+        if self.stream is None:
+            self.stream = self._open()
+        if self.maxBytes > 0:
+            try:
+                msg = f"{self.format(record)}{self.terminator}"
+                self._pending_record_bytes = len(
+                    msg.encode(self.encoding or "utf-8", errors="replace")
+                )
+            except Exception:
+                self._pending_record_bytes = 0
+            try:
+                self.stream.seek(0, 2)
+                if self.stream.tell() + self._pending_record_bytes >= self.maxBytes:
+                    return 1
+            except OSError:
+                pass
+            return 0
+        self._pending_record_bytes = 0
+        return 0
 
     def doRollover(self) -> None:
         lock: CrossProcessFileLock | None = None
@@ -229,7 +251,7 @@ class LockedRotatingFileHandler(logging.handlers.RotatingFileHandler):
                 on_disk_size = os.path.getsize(self.baseFilename)
             except OSError:
                 on_disk_size = 0
-            if self.maxBytes and on_disk_size < self.maxBytes:
+            if self.maxBytes and (on_disk_size + self._pending_record_bytes) < self.maxBytes:
                 self._reset_stream()
                 return
 
@@ -248,6 +270,7 @@ class LockedRotatingFileHandler(logging.handlers.RotatingFileHandler):
         except Exception:
             self._ensure_stream_open()
         finally:
+            self._pending_record_bytes = 0
             if acquired and lock is not None:
                 try:
                     lock.release_sync()

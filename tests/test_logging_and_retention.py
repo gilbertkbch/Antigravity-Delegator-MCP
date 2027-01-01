@@ -918,3 +918,75 @@ def test_standalone_import_has_no_circular_dependency(statement: str) -> None:
     assert result.returncode == 0, (
         f"{statement!r} failed (rc={result.returncode}):\n{result.stderr}"
     )
+
+
+def test_rotating_handler_rotates_on_boundary_record_and_enforces_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import logging
+
+    from agy_opencode_mcp import logging_setup
+
+    log_path = tmp_path / "server.log"
+    cap_calls: list[int] = []
+    handler = logging_setup.LockedRotatingFileHandler(
+        log_path,
+        max_bytes=100,
+        backup_count=2,
+        max_total_bytes=200,
+        formatter=logging.Formatter("%(message)s"),
+    )
+    orig_enforce = handler._enforce_total_cap
+
+    def spy_enforce() -> list[Path]:
+        cap_calls.append(1)
+        return orig_enforce()
+
+    monkeypatch.setattr(handler, "_enforce_total_cap", spy_enforce)
+    try:
+        logger = logging.getLogger("test_boundary_rotation")
+        logger.setLevel(logging.INFO)
+        logger.handlers = [handler]
+        logger.propagate = False
+
+        # First record stays below max_bytes (60 bytes + newline = 61 < 100).
+        logger.info("A" * 60)
+        assert not (tmp_path / "server.log.1").exists()
+        assert cap_calls == []
+
+        # Second record pushes total to 122 >= 100; must rotate immediately on THIS write.
+        logger.info("B" * 60)
+        handler.flush()
+        assert (tmp_path / "server.log.1").is_file()
+        assert len(cap_calls) >= 1
+        assert log_path.stat().st_size < 100
+        assert "B" * 60 in log_path.read_text(encoding="utf-8")
+        assert "A" * 60 in (tmp_path / "server.log.1").read_text(encoding="utf-8")
+    finally:
+        handler.close()
+
+
+def test_sanitizing_formatter_fails_closed_when_sanitizer_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import logging
+
+    from agy_opencode_mcp import logging_setup
+
+    def boom(text: str, secrets: object = ()) -> str:
+        raise RuntimeError("sanitizer broke")
+
+    monkeypatch.setattr(logging_setup, "sanitize_text", boom)
+    formatter = logging_setup.SanitizingFormatter("%(message)s")
+    record = logging.LogRecord(
+        name="agy_opencode_mcp",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="top-secret-token-value",
+        args=(),
+        exc_info=None,
+    )
+    rendered = formatter.format(record)
+    assert rendered == "[log record redacted: sanitization failed]"
+    assert "top-secret-token-value" not in rendered

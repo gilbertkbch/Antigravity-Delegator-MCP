@@ -420,7 +420,7 @@ def _check_python_runtime(
             status="fail",
             summary=f"Python {version_str} is older than the required 3.11",
             detail=detail,
-            remediation="Install Python 3.11 or newer and rerun: python scripts/setup.py",
+            remediation="Install Python 3.11 or newer and rerun: agy-opencode setup",
         )
     return DiagnosticCheck(
         name="python_runtime",
@@ -583,7 +583,7 @@ def _check_mcp_config(
             status="fail",
             summary=f"MCP config not found: {path}",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     data, error = _read_json_object(path)
     if error is not None:
@@ -593,7 +593,7 @@ def _check_mcp_config(
             status="fail",
             summary=error,
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     if not isinstance(data, dict):
         return DiagnosticCheck(
@@ -601,7 +601,7 @@ def _check_mcp_config(
             status="fail",
             summary=f"MCP config must be a JSON object: {path}",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
@@ -610,7 +610,7 @@ def _check_mcp_config(
             status="fail",
             summary="MCP config is missing an `mcpServers` object",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     entry = servers.get(MCP_SERVER_NAME)
     if not isinstance(entry, dict):
@@ -619,7 +619,7 @@ def _check_mcp_config(
             status="fail",
             summary=f"MCP server '{MCP_SERVER_NAME}' is not registered in {path}",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     detail["legacy_present"] = LEGACY_MCP_SERVER_NAME in servers
     command = entry.get("command")
@@ -630,7 +630,7 @@ def _check_mcp_config(
             status="fail",
             summary="MCP server entry is missing a command",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     if not _command_exists(command, which):
         return DiagnosticCheck(
@@ -638,7 +638,7 @@ def _check_mcp_config(
             status="fail",
             summary=f"MCP server command does not exist: {command}",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     if "timeoutSeconds" in entry:
         timeout_value = entry.get("timeoutSeconds")
@@ -654,7 +654,7 @@ def _check_mcp_config(
                 status="fail",
                 summary=f"Invalid timeoutSeconds value: {timeout_value!r}",
                 detail=detail,
-                remediation="Set timeoutSeconds to -1 or an integer >= 1, or run: python scripts/setup.py",
+                remediation="Set timeoutSeconds to -1 or an integer >= 1, or run: agy-opencode setup",
             )
     warnings: list[str] = []
     remediations: list[str] = []
@@ -664,7 +664,7 @@ def _check_mcp_config(
         warnings.append("command points inside a Downloads/Desktop/Temp directory")
         remediations.append(
             "Move the MCP executable to a stable install location and rerun: "
-            "python scripts/setup.py"
+            "agy-opencode setup --force"
         )
     if detail["legacy_present"]:
         warnings.append(
@@ -672,7 +672,7 @@ def _check_mcp_config(
         )
         remediations.append(
             f"Remove the legacy '{LEGACY_MCP_SERVER_NAME}' entry from "
-            "mcp_config.json and rerun: python scripts/setup.py"
+            "mcp_config.json and rerun: agy-opencode setup --force"
         )
     detail["warnings"] = warnings
     if warnings:
@@ -717,7 +717,7 @@ def _check_plugin_and_skill(
             status="fail",
             summary=f"Missing {len(missing)} required plugin/skill file(s)",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     plugin_json_path = plugin_root / "plugin.json"
     plugin_json, error = _read_json_object(plugin_json_path)
@@ -728,7 +728,7 @@ def _check_plugin_and_skill(
             status="warn",
             summary="plugin.json could not be parsed",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup --force",
         )
     plugin_version = plugin_json.get("version")
     detail["plugin_version"] = plugin_version
@@ -741,7 +741,7 @@ def _check_plugin_and_skill(
                 f"package version {__version__}"
             ),
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup --force",
         )
     return DiagnosticCheck(
         name="plugin_and_skill",
@@ -845,7 +845,7 @@ def _check_opencode_binary(
             status="fail",
             summary=f"OpenCode detection failed: {exc}",
             detail=detail,
-            remediation="python scripts/setup.py",
+            remediation="agy-opencode setup",
         )
     path: str | None = None
     managed: bool | None = None
@@ -865,7 +865,7 @@ def _check_opencode_binary(
             status="fail",
             summary="No OpenCode binary was detected",
             detail=detail,
-            remediation="Install OpenCode or run: python scripts/setup.py",
+            remediation="Install OpenCode or run: agy-opencode setup",
         )
     if not Path(path).expanduser().exists():
         return DiagnosticCheck(
@@ -873,7 +873,7 @@ def _check_opencode_binary(
             status="fail",
             summary=f"Detected OpenCode binary does not exist: {path}",
             detail=detail,
-            remediation="Reinstall OpenCode or run: python scripts/setup.py",
+            remediation="Reinstall OpenCode or run: agy-opencode setup",
         )
     try:
         version = version_probe(path)

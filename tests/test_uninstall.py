@@ -508,8 +508,17 @@ def test_main_dry_run_uses_no_filesystem_writes(
 ) -> None:
     venv = tmp_path / ".venv"
     venv.mkdir()
+    fake_home = tmp_path / "userhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setattr(uninstall, "VENV_DIR", venv)
     monkeypatch.setattr(uninstall, "EGG_INFO_DIR", tmp_path / "missing-egg-info")
+    managed_runtime = fake_home / ".gemini" / "runtime" / uninstall.RUNTIME_DIRNAME
+    managed_venv = managed_runtime / "venv"
+    managed_logs = managed_runtime / "logs"
+    managed_venv.mkdir(parents=True)
+    (managed_venv / "marker.txt").write_text("keep", encoding="utf-8")
+    managed_logs.mkdir(parents=True)
+    (managed_logs / "server.log").write_text("log", encoding="utf-8")
     config_path = tmp_path / "home" / "mcp_config.json"
     plugin_dir = tmp_path / "home" / "plugins" / uninstall.PLUGIN_NAME
     skill_dir = tmp_path / "home" / "skills" / uninstall.PLUGIN_NAME
@@ -539,6 +548,8 @@ def test_main_dry_run_uses_no_filesystem_writes(
     assert result == 0
     assert not (tmp_path / "home").exists()
     assert venv.exists()
+    assert managed_venv.exists()
+    assert managed_logs.exists()
 
 
 def test_main_defaults_to_gemini_config_dir(
@@ -576,6 +587,16 @@ def test_main_defaults_to_gemini_config_dir(
         recorded["rules_dir"] = rules_dir
         return "dry-run"
 
+    def fake_uninstall_managed_venv(
+        managed_venv_dir: Path, *, dry_run: bool = False
+    ) -> str:
+        recorded["managed_venv_dir"] = managed_venv_dir
+        return "dry-run"
+
+    def fake_uninstall_log_dir(log_dir: Path, *, dry_run: bool = False) -> str:
+        recorded["log_dir"] = log_dir
+        return "dry-run"
+
     monkeypatch.setattr(uninstall, "uninstall_mcp_config", fake_uninstall_mcp_config)
     monkeypatch.setattr(uninstall, "uninstall_plugin", fake_uninstall_plugin)
     monkeypatch.setattr(uninstall, "uninstall_skill", fake_uninstall_skill)
@@ -583,6 +604,8 @@ def test_main_defaults_to_gemini_config_dir(
     monkeypatch.setattr(uninstall, "uninstall_config_rules", fake_uninstall_config_rules)
     monkeypatch.setattr(uninstall, "uninstall_mcp_cache", fake_uninstall_mcp_cache)
     monkeypatch.setattr(uninstall, "uninstall_runtime_dir", fake_uninstall_runtime_dir)
+    monkeypatch.setattr(uninstall, "uninstall_managed_venv", fake_uninstall_managed_venv)
+    monkeypatch.setattr(uninstall, "uninstall_log_dir", fake_uninstall_log_dir)
 
     result = uninstall.main(["--dry-run"])
 
@@ -603,6 +626,12 @@ def test_main_defaults_to_gemini_config_dir(
     )
     assert recorded["runtime_dir"] == (
         fake_home / ".gemini" / "run" / uninstall.RUNTIME_DIRNAME
+    )
+    assert recorded["managed_venv_dir"] == (
+        fake_home / ".gemini" / "runtime" / uninstall.RUNTIME_DIRNAME / "venv"
+    )
+    assert recorded["log_dir"] == (
+        fake_home / ".gemini" / "runtime" / uninstall.RUNTIME_DIRNAME / "logs"
     )
 
 
@@ -741,6 +770,8 @@ def test_main_removes_venv_only_when_requested(
 def test_main_returns_error_for_invalid_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    fake_home = tmp_path / "userhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setattr(uninstall, "VENV_DIR", tmp_path / "missing-venv")
     monkeypatch.setattr(uninstall, "EGG_INFO_DIR", tmp_path / "missing-egg-info")
     config_path = tmp_path / "mcp_config.json"
@@ -851,3 +882,106 @@ def test_main_removes_global_delegation_policy_rule_and_preserves_other_rules(
     assert rc == 0
     assert not policy.exists()
     assert other.exists()
+
+
+def test_uninstall_managed_venv_and_logs_are_safety_guarded(tmp_path: Path) -> None:
+    runtime = tmp_path / "antigravity-delegation-mcp"
+    other = runtime / "other.txt"
+    managed_venv = runtime / "venv"
+    managed_venv.mkdir(parents=True)
+    other.write_text("keep", encoding="utf-8")
+    (managed_venv / "marker.txt").write_text("venv", encoding="utf-8")
+
+    with pytest.raises(uninstall.UninstallError, match="Refusing to remove"):
+        uninstall.uninstall_managed_venv(tmp_path / "arbitrary" / "venv")
+    with pytest.raises(uninstall.UninstallError, match="Refusing to remove"):
+        uninstall.uninstall_log_dir(tmp_path / "arbitrary" / "logs")
+    assert managed_venv.is_dir()
+
+    dry = uninstall.uninstall_managed_venv(managed_venv, dry_run=True)
+    assert "Would remove" in dry
+    assert managed_venv.is_dir()
+
+    removed = uninstall.uninstall_managed_venv(managed_venv)
+    assert "Removed" in removed
+    assert not managed_venv.exists()
+    assert runtime.exists(), "runtime parent must remain when other managed entries exist"
+
+    other.unlink()
+    managed_logs = runtime / "logs"
+    managed_logs.mkdir(parents=True)
+    (managed_logs / "server.log").write_text("log", encoding="utf-8")
+    assert "Would remove" in uninstall.uninstall_log_dir(managed_logs, dry_run=True)
+    assert managed_logs.is_dir()
+    assert "Removed" in uninstall.uninstall_log_dir(managed_logs)
+    assert not managed_logs.exists()
+    assert not runtime.exists(), "empty runtime parent should be pruned"
+
+
+def test_main_removes_managed_venv_and_logs_unless_keep_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "userhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    runtime = fake_home / ".gemini" / "runtime" / uninstall.RUNTIME_DIRNAME
+    managed_venv = runtime / "venv"
+    managed_logs = runtime / "logs"
+    managed_venv.mkdir(parents=True)
+    (managed_venv / "marker.txt").write_text("venv", encoding="utf-8")
+    managed_logs.mkdir(parents=True)
+    (managed_logs / "server.log").write_text("log", encoding="utf-8")
+
+    rc = uninstall.main(["--keep-logs"])
+    assert rc == 0
+    assert not managed_venv.exists()
+    assert managed_logs.is_dir()
+    assert (managed_logs / "server.log").read_text(encoding="utf-8") == "log"
+
+    rc = uninstall.main([])
+    assert rc == 0
+    assert not managed_logs.exists()
+    assert not runtime.exists()
+
+
+def test_uninstall_script_rejects_traversal_and_skips_active_managed_venv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for bad_path in (
+        tmp_path / "antigravity-delegation-mcp" / "venv" / ".." / "other",
+        tmp_path / "other" / ".." / "antigravity-delegation-mcp" / "venv",
+    ):
+        with pytest.raises(uninstall.UninstallError, match="Refusing to remove"):
+            uninstall.uninstall_managed_venv(bad_path)
+    for bad_path in (
+        tmp_path / "antigravity-delegation-mcp" / "logs" / ".." / "other",
+        tmp_path / "other" / ".." / "antigravity-delegation-mcp" / "logs",
+    ):
+        with pytest.raises(uninstall.UninstallError, match="Refusing to remove"):
+            uninstall.uninstall_log_dir(bad_path)
+    for bad_path in (
+        tmp_path / "antigravity-delegation-mcp" / "opencode" / ".." / "other",
+        tmp_path / "other" / ".." / "antigravity-delegation-mcp" / "opencode",
+    ):
+        with pytest.raises(uninstall.UninstallError, match="Refusing to remove"):
+            uninstall.uninstall_managed_opencode(bad_path)
+
+    fake_home = tmp_path / "userhome"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    runtime = fake_home / ".gemini" / "runtime" / uninstall.RUNTIME_DIRNAME
+    managed_venv = runtime / "venv"
+    active_py = managed_venv / "Scripts" / "python.exe"
+    active_py.parent.mkdir(parents=True)
+    active_py.write_bytes(b"")
+    managed_logs = runtime / "logs"
+    managed_logs.mkdir(parents=True)
+    (managed_logs / "server.log").write_text("log", encoding="utf-8")
+
+    monkeypatch.setattr(uninstall.sys, "executable", str(active_py))
+    monkeypatch.setattr(uninstall.sys, "prefix", str(managed_venv))
+
+    rc = uninstall.main([])
+    assert rc == 0
+    assert managed_venv.is_dir(), "active managed venv must not delete itself"
+    assert not managed_logs.exists()
+    out = capsys.readouterr().out
+    assert "Skipped removing active managed runtime venv" in out

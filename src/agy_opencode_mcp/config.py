@@ -31,9 +31,25 @@ DEFAULT_ARCHIVE_MAX_TOOL_OUTPUT_CHARS = 50_000
 _TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
+def default_managed_runtime_dir() -> Path:
+    """Return the managed runtime root for this MCP (venv, managed OpenCode, logs)."""
+    return Path.home() / ".gemini" / "runtime" / "antigravity-delegation-mcp"
+
+
+def default_runtime_venv_dir() -> Path:
+    """Return the default managed runtime virtual environment directory."""
+    raw = _env_value("DELEGATION_RUNTIME_VENV_DIR")
+    if raw is not None:
+        return Path(raw).expanduser()
+    return default_managed_runtime_dir() / "venv"
+
+
 def default_log_dir() -> Path:
     """Return the default directory for rotated, sanitized runtime log files."""
-    return Path.home() / ".gemini" / "runtime" / "antigravity-delegation-mcp" / "logs"
+    raw = _env_value("DELEGATION_LOG_DIR")
+    if raw is not None:
+        return Path(raw).expanduser()
+    return default_managed_runtime_dir() / "logs"
 
 _NumberT = TypeVar("_NumberT", int, float)
 
@@ -108,6 +124,7 @@ class ServerConfig:
     update_cache_file: Path = field(default_factory=default_update_cache_file)
     settings_file: Path = field(default_factory=default_settings_file)
     managed_opencode_dir: Path = field(default_factory=default_managed_opencode_dir)
+    runtime_venv_dir: Path = field(default_factory=default_runtime_venv_dir)
     log_dir: Path = field(default_factory=default_log_dir)
     log_level: str = DEFAULT_LOG_LEVEL
     log_max_bytes: int = DEFAULT_LOG_MAX_BYTES
@@ -155,12 +172,8 @@ class ServerConfig:
             if managed_opencode_raw is not None
             else default_managed_opencode_dir()
         )
-        log_dir_raw = _env_value("DELEGATION_LOG_DIR")
-        log_dir = (
-            Path(log_dir_raw).expanduser()
-            if log_dir_raw is not None
-            else default_log_dir()
-        )
+        runtime_venv_dir = default_runtime_venv_dir()
+        log_dir = default_log_dir()
         log_level = (_env_value("DELEGATION_LOG_LEVEL") or DEFAULT_LOG_LEVEL).upper()
         log_max_bytes = max(
             0, _env_number("DELEGATION_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES, int)
@@ -232,6 +245,7 @@ class ServerConfig:
             update_cache_file=update_cache_file,
             settings_file=settings_file,
             managed_opencode_dir=managed_opencode_dir,
+            runtime_venv_dir=runtime_venv_dir,
             log_dir=log_dir,
             log_level=log_level,
             log_max_bytes=log_max_bytes,

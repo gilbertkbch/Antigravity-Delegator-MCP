@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import diagnostics as _diagnostics
+from . import installer as _installer
 from .config import ServerConfig
 from .patcher.interactions import (
     AutoApproveInteractor,
@@ -624,6 +625,17 @@ def build_parser() -> argparse.ArgumentParser:
     logs_parser.add_argument(
         "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS
     )
+
+    setup_parser = subparsers.add_parser(
+        "setup",
+        help="Install or refresh the package runtime, MCP registration, plugin, and skill",
+    )
+    _installer.add_setup_arguments(setup_parser, standalone=False)
+    uninstall_parser = subparsers.add_parser(
+        "uninstall",
+        help="Uninstall and deregister the MCP server, plugin, skill, and managed runtime",
+    )
+    _installer.add_uninstall_arguments(uninstall_parser, standalone=False)
     return parser
 
 
@@ -768,6 +780,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             path_only=bool(args.path_only),
             json_output=bool(args.json_output),
         )
+        return rc
+    elif args.command == "setup":
+        payload, rc = _installer.setup_from_args(args)
+        _installer.emit_install_payload(payload, json_output=bool(args.json_output))
+        return rc
+    elif args.command == "uninstall":
+        payload, rc = _installer.uninstall_from_args(args)
+        _installer.emit_install_payload(payload, json_output=bool(args.json_output))
         return rc
     else:
         parser.print_help()

@@ -25,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SERVER_NAME = "antigravity-delegation-mcp"
 PLUGIN_NAME = "antigravity-delegation-mcp"
 SKILL_NAME = "antigravity-delegation-mcp"
+RUNTIME_DIRNAME = "antigravity-delegation-mcp"
 DEFAULT_SUPPORTED_OPENCODE_VERSION = "2.7.0"
 SUPPORTED_OPENCODE_VERSION_KEY = "supported_opencode_version"
 # Previous-version MCP server registration names. Kept so `--force` upgrades can
@@ -319,6 +320,20 @@ def default_settings_file() -> Path:
 
 def default_managed_opencode_dir() -> Path:
     return Path.home() / ".gemini" / "runtime" / PLUGIN_NAME / "opencode"
+
+
+def default_managed_venv_dir() -> Path:
+    raw = os.environ.get("DELEGATION_RUNTIME_VENV_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".gemini" / "runtime" / RUNTIME_DIRNAME / "venv"
+
+
+def default_log_dir() -> Path:
+    raw = os.environ.get("DELEGATION_LOG_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".gemini" / "runtime" / RUNTIME_DIRNAME / "logs"
 
 
 def _persist_opencode_location(
@@ -890,11 +905,22 @@ def _venv_is_compatible(python: Path) -> bool:
 
 def prepare_venv(
     *,
-    dev: bool,
-    recreate: bool,
-    dry_run: bool,
+    dev: bool = False,
+    recreate: bool = False,
+    dry_run: bool = False,
+    editable: bool = False,
+    venv_dir: Path | None = None,
 ) -> Path:
-    venv = REPO_ROOT / ".venv"
+    use_editable = bool(editable or dev)
+    if venv_dir is not None:
+        venv = Path(venv_dir).expanduser()
+    elif use_editable:
+        # Preserve the repo-local editable development workflow for --editable/--dev.
+        venv = REPO_ROOT / ".venv"
+    else:
+        # Default installations live in a non-editable managed runtime venv that
+        # survives repo moves/updates and does not depend on a Git checkout.
+        venv = default_managed_venv_dir()
     python = venv_python_path(venv)
     executable = entrypoint_path(venv)
 
@@ -912,14 +938,19 @@ def prepare_venv(
         )
 
     if dry_run:
+        mode = "editable mode" if use_editable else "non-editable (managed runtime) mode"
         print(f"Would create or reuse virtual environment: {venv}")
-        print(f"Would install {REPO_ROOT} in editable mode (dev={dev})")
+        print(f"Would install {REPO_ROOT} in {mode} (dev={dev})")
         return executable
 
     if not python.exists():
+        venv.parent.mkdir(parents=True, exist_ok=True)
         _run([sys.executable, "-m", "venv", str(venv)])
     requirement = f"{REPO_ROOT}[dev]" if dev else str(REPO_ROOT)
-    _run([str(python), "-m", "pip", "install", "-e", requirement])
+    if use_editable:
+        _run([str(python), "-m", "pip", "install", "-e", requirement])
+    else:
+        _run([str(python), "-m", "pip", "install", requirement])
     _run([str(python), "-c", "import agy_opencode_mcp"])
     if not executable.is_file():
         raise SetupError(f"Package installation did not create the expected entrypoint: {executable}")
@@ -929,7 +960,16 @@ def prepare_venv(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dev", action="store_true", help="Install development dependencies")
+    parser.add_argument(
+        "--editable",
+        action="store_true",
+        help="Install into the repository .venv in editable mode (development)",
+    )
+    parser.add_argument(
+        "--dev",
+        action="store_true",
+        help="Install into the repository .venv in editable mode with development dependencies",
+    )
     parser.add_argument(
         "--target-repo",
         action="append",
@@ -949,7 +989,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--recreate-venv",
         action="store_true",
-        help="Explicitly replace the repository .venv",
+        help="Explicitly replace the existing virtual environment (managed or repository .venv)",
     )
     parser.add_argument(
         "--skip-opencode",
@@ -986,6 +1026,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skill-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--settings-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--managed-opencode-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--venv-dir",
+        type=Path,
+        help="Override target virtual environment directory",
+    )
     return parser
 
 
@@ -1050,6 +1095,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             dev=args.dev,
             recreate=args.recreate_venv,
             dry_run=args.dry_run,
+            editable=args.editable,
+            venv_dir=args.venv_dir,
         )
         settings_file = (
             args.settings_file
