@@ -403,8 +403,8 @@ def test_workflows_use_valid_cross_platform_yaml_formatting() -> None:
         assert re.search(r"(?m)^defaults:\n  run:\n    shell: bash\n", text), (
             f"{path.name} must set defaults.run.shell to bash"
         )
-        assert "actions/checkout@v4" in text
-        assert "actions/setup-python@v5" in text
+        assert "actions/checkout@v7" in text
+        assert "actions/setup-python@v7" in text
         _assert_three_platform_matrix(text)
 
 
@@ -556,8 +556,8 @@ def test_release_workflow_builds_checksums_and_publishes_github_release() -> Non
         "hashlib.sha256",
         "SHA256SUMS.txt",
         "sorted(",
-        "actions/upload-artifact@v4",
-        "softprops/action-gh-release@v2",
+        "actions/upload-artifact@v7",
+        "softprops/action-gh-release@v3",
         "generate_release_notes: true",
         "dist/*.whl",
         "dist/*.tar.gz",
@@ -575,7 +575,7 @@ def test_release_workflow_publishes_to_pypi_with_trusted_publishing() -> None:
     assert "environment: pypi" in pypi_block
     assert re.search(r"(?m)^    permissions:\n      id-token: write\n", pypi_block)
     for token in (
-        "actions/download-artifact@v4",
+        "actions/download-artifact@v8",
         "pypa/gh-action-pypi-publish@release/v1",
         "packages-dir: dist",
         "name: dist",
