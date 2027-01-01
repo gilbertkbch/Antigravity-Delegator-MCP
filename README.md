@@ -434,14 +434,14 @@ python -m pytest -q
 
 ## Packaging & Release Artifacts
 
-Current release: **v0.5.1** (supported OpenCode **v2.7.0**). The package is pure Python and builds a source distribution and wheel with setuptools:
+Current release: **v0.5.2** (supported OpenCode **v2.7.0**). The package is pure Python and builds a source distribution and wheel with setuptools:
 
 ```bash
 python -m pip install --upgrade build
 python -m build
 ```
 
-The wheel bundles the companion plugin, standalone skill, `agents/opencode-worker.md` subagent definition, and rules under `agy_opencode_mcp/assets/`, so `agy-opencode setup` / `agy-opencode uninstall` are wheel-safe and do not require a Git checkout. `scripts/setup.py` and `scripts/uninstall.py` remain the repo launcher backends (`setup.ps1`/`setup.sh`, `uninstall.ps1`/`uninstall.sh`). Keep the version synchronized across `pyproject.toml`, `src/agy_opencode_mcp/__init__.py`, `plugins/antigravity-delegation-mcp/plugin.json`, and `src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json` (currently `0.5.1`), and keep `supported_opencode_version` pinned to `2.7.0`. Release builds write a deterministic `dist/SHA256SUMS.txt`.
+The wheel bundles the companion plugin, standalone skill, `agents/opencode-worker.md` subagent definition, and rules under `agy_opencode_mcp/assets/`, so `agy-opencode setup` / `agy-opencode uninstall` are wheel-safe and do not require a Git checkout. `scripts/setup.py` and `scripts/uninstall.py` remain the repo launcher backends (`setup.ps1`/`setup.sh`, `uninstall.ps1`/`uninstall.sh`). Keep the version synchronized across `pyproject.toml`, `src/agy_opencode_mcp/__init__.py`, `plugins/antigravity-delegation-mcp/plugin.json`, and `src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json` (currently `0.5.2`), and keep `supported_opencode_version` pinned to `2.7.0`. Release builds write a deterministic `dist/SHA256SUMS.txt`.
 
 ## Continuous Integration & GitHub Releases
 

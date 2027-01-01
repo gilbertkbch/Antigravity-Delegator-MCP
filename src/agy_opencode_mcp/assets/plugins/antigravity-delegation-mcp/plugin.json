@@ -1,7 +1,7 @@
 {
   "name": "antigravity-delegation-mcp",
   "displayName": "Antigravity-Delegator-MCP",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Companion plugin for Antigravity-Delegator-MCP teaching delegation discipline, minimal target_files scoping, customizable default & top-3 fallback models, worktree isolation, and background swarm workers.",
   "suggestedPrompts": [
     "Delegate a scoped multi-file code change with independent test verification",
