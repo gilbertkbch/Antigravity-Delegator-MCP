@@ -1,14 +1,12 @@
-# Antigravity-Delegator-MCP v0.5.2
+# Antigravity-Delegator-MCP v0.5.3
 
-This release adds bounded diagnostics logging and archive retention, a doctor/logs CLI, a decoupled managed runtime, wheel-safe setup, and cross-platform CI and release workflows.
+This patch release consolidates bundled plugin and skill assets into a single source of truth, tightens sdist/wheel packaging exclusions, and trims hosted macOS CI queue times.
 
 ## What changed
 
-- **Rotating sanitized logs and archive retention:** Server and daemon logs in `~/.gemini/runtime/antigravity-delegation-mcp/logs` are bounded, secret-redacted, cross-process-locked, and rotated; session and discovery archives are pruned by age and total size. Configure via `DELEGATION_LOG_*` and `DELEGATION_ARCHIVE_*`.
-- **`agy-opencode doctor` and `agy-opencode logs`:** Doctor runs eight offline checks, supports an opt-in `--live` probe, and exports a sanitized ZIP bundle (`--bundle`); `logs` tails sanitized server/daemon logs.
-- **Decoupled runtime and wheel-safe install:** Default installs create a managed runtime venv at `~/.gemini/runtime/antigravity-delegation-mcp/venv` (override `DELEGATION_RUNTIME_VENV_DIR`), the wheel bundles plugin and skill assets, `agy-opencode setup`/`uninstall` work from a wheel without a Git checkout, and `McpUpdater.apply()` is hardened.
-- **Rules fallback and CI-safe tests:** `delegation_rules._read_default_rules_summary()` falls back to bundled rules, and cross-platform test fixes keep the suite reliable on Windows, macOS, and Linux.
-- **3-OS CI and release workflows:** GitHub Actions now test `ubuntu-latest`, `macos-latest`, and `windows-latest` on Python 3.11–3.13 with wheel smoke tests, deterministic `SHA256SUMS.txt` checksums, and optional PyPI trusted publishing on native node24 action majors.
+- **Single source of truth for bundled assets:** Removed the duplicate root `plugins/` and `skills/` directories so `src/agy_opencode_mcp/assets/` is the sole canonical asset tree. Updated `scripts/setup.py`, `src/agy_opencode_mcp/installer.py`, `src/agy_opencode_mcp/delegation_rules.py`, `.github/workflows/release.yml`, `README.md`, and packaging/installer tests accordingly.
+- **Stricter packaging & hygiene:** Added `MANIFEST.in` and explicit `[tool.setuptools.packages.find]` / `[tool.setuptools.exclude-package-data]` rules in `pyproject.toml` so wheels and sdists exclude dev/cache artifacts, non-package trees, and OS/IDE files; enabled `.idea/`, `.vscode/`, `.DS_Store`, `Thumbs.db`, and `Desktop.ini` in `.gitignore`.
+- **Faster macOS CI matrix:** Limited `macos-latest` test jobs in `.github/workflows/ci.yml` and `.github/workflows/release.yml` to Python 3.12 to reduce hosted arm64 queue timeouts while keeping Python 3.11–3.13 on Linux and Windows.
 
 ## Upgrade or install
 
