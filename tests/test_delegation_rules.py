@@ -68,7 +68,16 @@ def test_write_and_read_policy_handles_empty_fields(
     tmp_path: Path, delegate_in: str, not_delegate_in: str
 ) -> None:
     policy_path = tmp_path / "rules" / DEFAULT_POLICY_FILENAME
-    plugin_rules = ROOT / "plugins" / MCP_NAME / "rules" / "AGENTS.md"
+    plugin_rules = (
+        ROOT
+        / "src"
+        / "agy_opencode_mcp"
+        / "assets"
+        / "plugins"
+        / MCP_NAME
+        / "rules"
+        / "AGENTS.md"
+    )
 
     snap = write_delegation_policy(
         what_to_delegate=delegate_in,
@@ -249,6 +258,9 @@ async def test_mcp_tool_opencode_delegation_rules_lifecycle(
 def test_plugin_skill_opencode_delegation_rules_exists_and_follows_contract() -> None:
     skill_path = (
         ROOT
+        / "src"
+        / "agy_opencode_mcp"
+        / "assets"
         / "plugins"
         / MCP_NAME
         / "skills"

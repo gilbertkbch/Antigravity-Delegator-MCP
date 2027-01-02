@@ -290,13 +290,19 @@ def test_server_main_runs_stdio_for_empty_and_serve(
 
 
 def test_skills_and_rules_relocated_and_updated() -> None:
+    assets_root = ROOT / "src" / "agy_opencode_mcp" / "assets"
     old_skill = ROOT / "plugins" / "opencode-delegation" / "skills" / "opencode-delegation" / "SKILL.md"
-    skill = ROOT / "skills" / "antigravity-delegation-mcp" / "SKILL.md"
+    skill = assets_root / "skills" / "antigravity-delegation-mcp" / "SKILL.md"
     off_skill = (
-        ROOT / "plugins" / "antigravity-delegation-mcp" / "skills" / "opencode-delegator-off" / "SKILL.md"
+        assets_root
+        / "plugins"
+        / "antigravity-delegation-mcp"
+        / "skills"
+        / "opencode-delegator-off"
+        / "SKILL.md"
     )
-    rules = ROOT / "plugins" / "antigravity-delegation-mcp" / "rules" / "AGENTS.md"
-    worker = ROOT / "plugins" / "antigravity-delegation-mcp" / "agents" / "opencode-worker.md"
+    rules = assets_root / "plugins" / "antigravity-delegation-mcp" / "rules" / "AGENTS.md"
+    worker = assets_root / "plugins" / "antigravity-delegation-mcp" / "agents" / "opencode-worker.md"
 
     assert not old_skill.exists()
     assert skill.is_file()

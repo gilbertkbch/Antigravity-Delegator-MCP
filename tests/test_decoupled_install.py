@@ -17,6 +17,7 @@ from agy_opencode_mcp.patcher import updaters
 from agy_opencode_mcp.patcher.interfaces import ComponentVersionStatus
 
 ROOT = Path(__file__).resolve().parents[1]
+ASSETS_ROOT = ROOT / "src" / "agy_opencode_mcp" / "assets"
 
 ASSET_FILES = (
     "plugins/antigravity-delegation-mcp/plugin.json",
@@ -68,17 +69,16 @@ def _make_stub_entrypoint(bin_dir: Path) -> tuple[Path, Path]:
     return stub_py, stub_ep
 
 
-def test_bundled_assets_mirror_repo_sources_byte_for_byte() -> None:
+def test_bundled_assets_are_single_source_of_truth() -> None:
     for relative in ASSET_FILES:
-        source = ROOT / relative
-        bundled = ROOT / "src" / "agy_opencode_mcp" / "assets" / relative
-        assert source.is_file(), f"Missing repo source asset: {relative}"
+        bundled = ASSETS_ROOT / relative
         assert bundled.is_file(), f"Missing bundled asset: {relative}"
-        assert bundled.read_bytes() == source.read_bytes(), f"Asset drift: {relative}"
+    assert not (ROOT / "plugins").exists()
+    assert not (ROOT / "skills").exists()
 
     with installer.bundled_plugin_source() as plugin_src:
         assert (plugin_src / "plugin.json").read_bytes() == (
-            ROOT / "plugins" / "antigravity-delegation-mcp" / "plugin.json"
+            ASSETS_ROOT / "plugins" / "antigravity-delegation-mcp" / "plugin.json"
         ).read_bytes()
         assert (
             plugin_src / "skills" / "opencode-delegator-off" / "SKILL.md"
@@ -89,7 +89,7 @@ def test_bundled_assets_mirror_repo_sources_byte_for_byte() -> None:
 
     with installer.bundled_skill_source() as skill_src:
         assert (skill_src / "SKILL.md").read_bytes() == (
-            ROOT / "skills" / "antigravity-delegation-mcp" / "SKILL.md"
+            ASSETS_ROOT / "skills" / "antigravity-delegation-mcp" / "SKILL.md"
         ).read_bytes()
 
 
@@ -288,10 +288,10 @@ def test_installer_run_setup_resolves_current_entrypoint_and_which_fallback(
     assert entry["command"] == str(stub_ep.resolve())
     assert entry["timeoutSeconds"] == 1234
     assert (plugin_dir / "plugin.json").read_bytes() == (
-        ROOT / "plugins" / "antigravity-delegation-mcp" / "plugin.json"
+        ASSETS_ROOT / "plugins" / "antigravity-delegation-mcp" / "plugin.json"
     ).read_bytes()
     assert (plugin_dir / "skills" / "opencode-models" / "SKILL.md").read_bytes() == (
-        ROOT
+        ASSETS_ROOT
         / "plugins"
         / "antigravity-delegation-mcp"
         / "skills"
@@ -299,7 +299,7 @@ def test_installer_run_setup_resolves_current_entrypoint_and_which_fallback(
         / "SKILL.md"
     ).read_bytes()
     assert (skill_dir / "SKILL.md").read_bytes() == (
-        ROOT / "skills" / "antigravity-delegation-mcp" / "SKILL.md"
+        ASSETS_ROOT / "skills" / "antigravity-delegation-mcp" / "SKILL.md"
     ).read_bytes()
 
 

@@ -64,16 +64,6 @@ def _bundled_plugin_rules_file() -> Path:
     )
 
 
-def _repo_plugin_rules_file() -> Path:
-    return (
-        Path(__file__).resolve().parents[2]
-        / "plugins"
-        / MCP_NAME
-        / "rules"
-        / "AGENTS.md"
-    )
-
-
 def _atomic_write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
@@ -187,9 +177,6 @@ def _read_default_rules_summary(
     bundled_fallback = _bundled_plugin_rules_file()
     if bundled_fallback not in candidates:
         candidates.append(bundled_fallback)
-    repo_fallback = _repo_plugin_rules_file()
-    if repo_fallback not in candidates:
-        candidates.append(repo_fallback)
 
     for candidate in candidates:
         try:

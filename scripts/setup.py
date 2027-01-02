@@ -31,8 +31,9 @@ SUPPORTED_OPENCODE_VERSION_KEY = "supported_opencode_version"
 # Previous-version MCP server registration names. Kept so `--force` upgrades can
 # remove stale entries and avoid duplicate registrations in mcp_config.json.
 LEGACY_SERVER_NAMES = ("agy-opencode-delegation",)
-PLUGIN_SOURCE = REPO_ROOT / "plugins" / PLUGIN_NAME
-SKILL_SOURCE = REPO_ROOT / "skills" / SKILL_NAME
+ASSETS_DIR = REPO_ROOT / "src" / "agy_opencode_mcp" / "assets"
+PLUGIN_SOURCE = ASSETS_DIR / "plugins" / PLUGIN_NAME
+SKILL_SOURCE = ASSETS_DIR / "skills" / SKILL_NAME
 DEFAULT_ENV = {
     "OPENCODE_PORT": "0",
     "OPENCODE_AUTO_SERVE": "true",

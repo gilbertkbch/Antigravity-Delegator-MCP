@@ -15,7 +15,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_DIR = ROOT / "src" / "agy_opencode_mcp"
-PACKAGING_PLUGIN = ROOT / "plugins" / "antigravity-delegation-mcp" / "plugin.json"
 BUNDLED_PLUGIN = (
     PACKAGE_DIR / "assets" / "plugins" / "antigravity-delegation-mcp" / "plugin.json"
 )
@@ -236,14 +235,15 @@ def test_pyproject_packaging_metadata_and_version_invariants() -> None:
     assert plugin["version"] == project["version"]
 
 
-def test_version_parity_across_pyproject_init_and_both_plugin_manifests() -> None:
+def test_version_parity_across_pyproject_init_and_bundled_plugin_manifest() -> None:
     version = _load_pyproject()["project"]["version"]
     assert version == "0.5.2"
     assert _read_init_version() == version
-    for plugin_path in (PACKAGING_PLUGIN, BUNDLED_PLUGIN):
-        plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
-        assert plugin["name"] == "antigravity-delegation-mcp"
-        assert plugin["version"] == version, f"{plugin_path} version drifted"
+    plugin = json.loads(BUNDLED_PLUGIN.read_text(encoding="utf-8"))
+    assert plugin["name"] == "antigravity-delegation-mcp"
+    assert plugin["version"] == version, f"{BUNDLED_PLUGIN} version drifted"
+    assert not (ROOT / "plugins").exists()
+    assert not (ROOT / "skills").exists()
 
 
 def test_bundled_assets_exist_and_satisfy_package_data_patterns() -> None:
@@ -278,6 +278,62 @@ def test_installer_is_wheel_safe_and_reads_bundled_assets() -> None:
         assert token in source, f"installer.py missing wheel-safe token: {token}"
 
 
+def test_manifest_in_includes_runtime_assets_and_prunes_non_package_paths() -> None:
+    manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+    for line in (
+        "include pyproject.toml",
+        "include README.md",
+        "include LICENSE",
+        "recursive-include src/agy_opencode_mcp *.py",
+        "recursive-include src/agy_opencode_mcp/assets *",
+        "global-exclude __pycache__",
+        "global-exclude *.py[codz]",
+        "global-exclude *$py.class",
+        "global-exclude .DS_Store",
+        "global-exclude Thumbs.db",
+        "global-exclude Desktop.ini",
+        *(
+            f"prune {entry}"
+            for entry in (
+                ".git",
+                ".venv",
+                ".pytest_cache",
+                ".agents",
+                ".docs",
+                ".github",
+                "dist",
+                "build",
+                "tests",
+                "scripts",
+                "token_usage_comparison",
+                "src/*.egg-info",
+            )
+        ),
+    ):
+        assert line in manifest.splitlines(), f"MANIFEST.in missing: {line}"
+
+
+def test_pyproject_declares_explicit_setuptools_exclusions() -> None:
+    setuptools_config = _load_pyproject()["tool"]["setuptools"]
+    exclusions = setuptools_config["exclude-package-data"]["*"]
+    for pattern in (
+        "__pycache__/*",
+        "*.py[codz]",
+        "*$py.class",
+        ".DS_Store",
+        "Thumbs.db",
+        "Desktop.ini",
+    ):
+        assert pattern in exclusions
+    assert setuptools_config["packages"]["find"]["exclude"]
+
+
+def test_gitignore_covers_local_ide_and_os_files() -> None:
+    lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    for entry in (".idea/", ".vscode/", ".DS_Store", "Thumbs.db", "Desktop.ini"):
+        assert entry in lines
+
+
 # ---------------------------------------------------------------------------
 # README synchronization
 # ---------------------------------------------------------------------------
@@ -285,6 +341,13 @@ def test_installer_is_wheel_safe_and_reads_bundled_assets() -> None:
 
 def test_readme_documents_versions_cli_workflows_and_ci() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "](skills/" not in readme
+    assert "](plugins/" not in readme
+    assert "src/agy_opencode_mcp/assets/skills/antigravity-delegation-mcp/SKILL.md" in readme
+    assert (
+        "src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/skills/"
+        "opencode-delegator-off/SKILL.md" in readme
+    )
     pyproject = _load_pyproject()
     version = pyproject["project"]["version"]
     supported = pyproject["tool"]["agy_opencode_mcp"]["supported_opencode_version"]
@@ -511,7 +574,7 @@ def test_ci_workflow_wheel_smoke_builds_checks_assets_and_runs_lifecycle() -> No
     _assert_wheel_smoke_contract(job, "ci.yml")
 
 
-def test_release_workflow_verify_version_checks_four_metadata_files() -> None:
+def test_release_workflow_verify_version_checks_bundled_metadata_files() -> None:
     text = _workflow_text(RELEASE_WORKFLOW)
     assert re.search(
         r'(?m)^on:\n'
@@ -527,7 +590,6 @@ def test_release_workflow_verify_version_checks_four_metadata_files() -> None:
     for token in (
         "pyproject.toml",
         "src/agy_opencode_mcp/__init__.py",
-        "plugins/antigravity-delegation-mcp/plugin.json",
         "src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json",
         "tomllib.loads",
         "ast.parse",
@@ -535,6 +597,7 @@ def test_release_workflow_verify_version_checks_four_metadata_files() -> None:
         "GITHUB_REF",
     ):
         assert token in verify_block, f"verify-version missing token: {token}"
+    assert '"plugins/antigravity-delegation-mcp/plugin.json"' not in verify_block
 
 
 def test_release_workflow_test_and_wheel_smoke_depend_on_verify_version() -> None:

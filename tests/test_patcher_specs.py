@@ -572,8 +572,11 @@ def test_folder_names_standardized_to_antigravity_delegation_mcp() -> None:
     assert uninstall.PLUGIN_NAME == "antigravity-delegation-mcp"
     assert uninstall.SKILL_NAME == "antigravity-delegation-mcp"
     assert state.DEFAULT_RUNTIME_DIRNAME == "antigravity-delegation-mcp"
-    assert (ROOT / "plugins" / "antigravity-delegation-mcp" / "plugin.json").is_file()
-    assert (ROOT / "skills" / "antigravity-delegation-mcp" / "SKILL.md").is_file()
+    assets_root = ROOT / "src" / "agy_opencode_mcp" / "assets"
+    assert (assets_root / "plugins" / "antigravity-delegation-mcp" / "plugin.json").is_file()
+    assert (assets_root / "skills" / "antigravity-delegation-mcp" / "SKILL.md").is_file()
+    assert not (ROOT / "plugins").exists()
+    assert not (ROOT / "skills").exists()
 
 
 def test_uninstaller_preserves_and_comments_legacy_previous_version_cleanup(tmp_path: Path) -> None:

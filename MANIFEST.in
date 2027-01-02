@@ -1,0 +1,23 @@
+include pyproject.toml
+include README.md
+include LICENSE
+recursive-include src/agy_opencode_mcp *.py
+recursive-include src/agy_opencode_mcp/assets *
+global-exclude __pycache__
+global-exclude *.py[codz]
+global-exclude *$py.class
+global-exclude .DS_Store
+global-exclude Thumbs.db
+global-exclude Desktop.ini
+prune .git
+prune .venv
+prune .pytest_cache
+prune .agents
+prune .docs
+prune .github
+prune dist
+prune build
+prune tests
+prune scripts
+prune token_usage_comparison
+prune src/*.egg-info

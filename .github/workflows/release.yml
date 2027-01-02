@@ -53,7 +53,6 @@ jobs:
           ]
           assert init_versions == [version], (init_versions, version)
           plugin_paths = (
-              "plugins/antigravity-delegation-mcp/plugin.json",
               "src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json",
           )
           for relative in plugin_paths:

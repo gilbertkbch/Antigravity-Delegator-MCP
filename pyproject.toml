@@ -38,6 +38,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
+exclude = ["tests*", "scripts*", "token_usage_comparison*"]
 
 [tool.setuptools.package-data]
 agy_opencode_mcp = [
@@ -46,6 +47,17 @@ agy_opencode_mcp = [
     "assets/plugins/antigravity-delegation-mcp/rules/*",
     "assets/plugins/antigravity-delegation-mcp/skills/*/*",
     "assets/skills/antigravity-delegation-mcp/*",
+]
+
+[tool.setuptools.exclude-package-data]
+"*" = [
+    "__pycache__/*",
+    "*.py[codz]",
+    "*$py.class",
+    ".DS_Store",
+    "Thumbs.db",
+    "Desktop.ini",
+    "*.egg-info/*",
 ]
 
 [tool.pytest.ini_options]

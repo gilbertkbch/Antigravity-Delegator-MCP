@@ -81,10 +81,6 @@ def bundled_plugin_source() -> Iterator[Path]:
         with importlib.resources.as_file(resource) as resolved:
             yield resolved
             return
-    fallback = Path(__file__).resolve().parents[2] / "plugins" / PLUGIN_NAME
-    if fallback.is_dir():
-        yield fallback
-        return
     raise SetupError(
         f"Bundled companion plugin assets not found (expected {PLUGIN_SOURCE})."
     )
@@ -100,10 +96,6 @@ def bundled_skill_source() -> Iterator[Path]:
         with importlib.resources.as_file(resource) as resolved:
             yield resolved
             return
-    fallback = Path(__file__).resolve().parents[2] / "skills" / SKILL_NAME
-    if fallback.is_dir():
-        yield fallback
-        return
     raise SetupError(
         f"Bundled standalone skill assets not found (expected {SKILL_SOURCE})."
     )
