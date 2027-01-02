@@ -152,6 +152,18 @@ def _assert_three_platform_matrix(text: str) -> None:
     assert "runs-on: ${{ matrix.os }}" in text
 
 
+def _assert_macos_python_exclusions(job_text: str, workflow_name: str) -> None:
+    prefix = f"{workflow_name} test:"
+    for version in ("3.11", "3.13"):
+        entry = (
+            "          - os: macos-latest\n"
+            f'            python-version: "{version}"'
+        )
+        assert entry in job_text, (
+            f"{prefix} missing macOS exclusion for Python {version}"
+        )
+
+
 def _assert_wheel_smoke_contract(job_text: str, workflow_name: str) -> None:
     prefix = f"{workflow_name} wheel-smoke:"
     assert "python -m build --outdir dist" in job_text, f"{prefix} missing build command"
@@ -481,6 +493,7 @@ def test_ci_workflow_has_main_trigger_concurrency_and_test_matrix() -> None:
     _assert_three_platform_matrix(test_block)
     for version in ("3.11", "3.12", "3.13"):
         assert f'- "{version}"' in test_block
+    _assert_macos_python_exclusions(test_block, "ci.yml")
     for token in (
         "cache: pip",
         'python -m pip install ".[dev]"',
@@ -532,6 +545,7 @@ def test_release_workflow_test_and_wheel_smoke_depend_on_verify_version() -> Non
     _assert_three_platform_matrix(test_block)
     for version in ("3.11", "3.12", "3.13"):
         assert f'- "{version}"' in test_block
+    _assert_macos_python_exclusions(test_block, "release.yml")
     for token in (
         "cache: pip",
         'python -m pip install ".[dev]"',
