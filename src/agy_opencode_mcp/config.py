@@ -113,6 +113,7 @@ class ServerConfig:
     max_concurrent_workers: int = 8
     verify_allow_shell: bool = False
     verify_allowed_commands: tuple[str, ...] = ()
+    verify_env_passthrough: tuple[str, ...] = ()
     auto_approve: bool = False
     mcp_github_repo: str = DEFAULT_MCP_GITHUB_REPO
     opencode_registry_url: str = DEFAULT_OPENCODE_REGISTRY_URL
@@ -231,6 +232,7 @@ class ServerConfig:
             max_concurrent_workers=max_concurrent_workers,
             verify_allow_shell=_env_bool("DELEGATION_VERIFY_ALLOW_SHELL", False),
             verify_allowed_commands=_env_csv_tuple("DELEGATION_VERIFY_ALLOWED_COMMANDS"),
+            verify_env_passthrough=_env_csv_tuple("DELEGATION_VERIFY_ENV_PASSTHROUGH"),
             auto_approve=_env_bool("DELEGATION_AUTO_APPROVE", False),
             mcp_github_repo=_env_value("DELEGATION_MCP_GITHUB_REPO") or DEFAULT_MCP_GITHUB_REPO,
             opencode_registry_url=(

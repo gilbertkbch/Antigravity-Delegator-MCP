@@ -338,7 +338,7 @@ agy-opencode logs [--source server|daemon|all] [--tail N] [--path] [--json]
 - **`logs`** prints sanitized tails from `server.log` and/or `daemon.log` (`--path` prints only resolved paths; `--json` returns structured JSON).
 - **Rotating sanitized logging:** the server and managed daemons log to `~/.gemini/runtime/antigravity-delegation-mcp/logs/` (`server.log`/`daemon.log`) through cross-process-locked, size-rotated handlers; every record is secret-redacted, nothing is written to stdout, and the log directory is capped via `DELEGATION_LOG_MAX_TOTAL_BYTES`.
 - **Conversation archive retention:** `.agents/opencode/sessions/` and `.agents/discovery/` archives are pruned by age (`DELEGATION_ARCHIVE_MAX_AGE_DAYS`) and total size (`DELEGATION_ARCHIVE_MAX_TOTAL_BYTES`), protecting the archive just written, clearing stale archive locks, and truncating oversized tool output to `DELEGATION_ARCHIVE_MAX_TOOL_OUTPUT_CHARS`.
-- **Verification command policy:** by default verification commands are tokenized and executed without a shell. Set `DELEGATION_VERIFY_ALLOW_SHELL=true` only when pipelines/chaining are intentionally required, or use `DELEGATION_VERIFY_ALLOWED_COMMANDS` (comma-separated executable allowlist) to restrict direct executables; the two options are mutually exclusive.
+- **Verification command policy:** by default verification commands are tokenized and executed without a shell. Set `DELEGATION_VERIFY_ALLOW_SHELL=true` only when pipelines/chaining are intentionally required, or use `DELEGATION_VERIFY_ALLOWED_COMMANDS` (comma-separated executable allowlist) to restrict direct executables; the two options are mutually exclusive. Verification commands run with a minimal allowlisted environment; use `DELEGATION_VERIFY_ENV_PASSTHROUGH` (comma-separated extra variable names) to opt in additional variables explicitly. `OPENCODE_*`, `DELEGATION_*`, and variables containing ephemeral secrets are always stripped.
 
 ---
 
@@ -415,6 +415,7 @@ agy-opencode logs [--source server|daemon|all] [--tail N] [--path] [--json]
 | `DELEGATION_ARCHIVE_MAX_TOOL_OUTPUT_CHARS` | `50000` | Maximum characters of each tool output rendered into archived transcripts (`0` disables truncation). |
 | `DELEGATION_VERIFY_ALLOW_SHELL` | `false` | Allow shell execution for `verification.command`. Mutually exclusive with `DELEGATION_VERIFY_ALLOWED_COMMANDS`. |
 | `DELEGATION_VERIFY_ALLOWED_COMMANDS` | empty | Comma-separated allowlist of executables permitted for `verification.command` when shell mode is disabled. |
+| `DELEGATION_VERIFY_ENV_PASSTHROUGH` | empty | Comma-separated extra environment variable names to forward to `verification.command` beyond the built-in minimal allowlist. `OPENCODE_*`, `DELEGATION_*`, and values containing secrets are always stripped. |
 | `DELEGATION_POLICY_FILE` | `~/.gemini/config/rules/antigravity-delegation-policy.md` | Override path for the global delegation policy rule file. |
 | `DELEGATION_PLUGIN_RULES_FILE` | installed plugin `rules/AGENTS.md` | Override path for the companion plugin rules file. |
 | `DELEGATION_REPO_ROOT` | auto-detected checkout | Override repository root used by the patcher `mcp` updater when applying Git-based updates. |
@@ -436,14 +437,14 @@ python -m pytest -q
 
 ## Packaging & Release Artifacts
 
-Current release: **v0.5.3** (supported OpenCode **v2.7.0**). The package is pure Python and builds a source distribution and wheel with setuptools:
+Current release: **v0.5.4** (supported OpenCode **v2.7.0**). The package is pure Python and builds a source distribution and wheel with setuptools:
 
 ```bash
 python -m pip install --upgrade build
 python -m build
 ```
 
-The wheel bundles the companion plugin, standalone skill, `agents/opencode-worker.md` subagent definition, and rules under `src/agy_opencode_mcp/assets/` (the single source of truth), so `agy-opencode setup` / `agy-opencode uninstall` are wheel-safe and do not require a Git checkout. `scripts/setup.py` and `scripts/uninstall.py` remain the repo launcher backends (`setup.ps1`/`setup.sh`, `uninstall.ps1`/`uninstall.sh`). `MANIFEST.in` declares the source distribution contents, while `pyproject.toml` package-data patterns and exclusions keep caches and local IDE/OS files out of wheels. Keep the version synchronized across `pyproject.toml`, `src/agy_opencode_mcp/__init__.py`, and `src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json` (currently `0.5.3`), and keep `supported_opencode_version` pinned to `2.7.0`. Release builds write a deterministic `dist/SHA256SUMS.txt`.
+The wheel bundles the companion plugin, standalone skill, `agents/opencode-worker.md` subagent definition, and rules under `src/agy_opencode_mcp/assets/` (the single source of truth), so `agy-opencode setup` / `agy-opencode uninstall` are wheel-safe and do not require a Git checkout. `scripts/setup.py` and `scripts/uninstall.py` remain the repo launcher backends (`setup.ps1`/`setup.sh`, `uninstall.ps1`/`uninstall.sh`). `MANIFEST.in` declares the source distribution contents, while `pyproject.toml` package-data patterns and exclusions keep caches and local IDE/OS files out of wheels. Keep the version synchronized across `pyproject.toml`, `src/agy_opencode_mcp/__init__.py`, and `src/agy_opencode_mcp/assets/plugins/antigravity-delegation-mcp/plugin.json` (currently `0.5.4`), and keep `supported_opencode_version` pinned to `2.7.0`. Release builds write a deterministic `dist/SHA256SUMS.txt`.
 
 ## Continuous Integration & GitHub Releases
 

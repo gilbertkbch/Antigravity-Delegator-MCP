@@ -1,13 +1,13 @@
-# Antigravity-Delegator-MCP v0.5.3
+# Antigravity-Delegator-MCP v0.5.4
 
-This patch release consolidates bundled plugin and skill assets into a single source of truth, tightens sdist/wheel packaging exclusions, and trims hosted macOS CI queue times.
+This security patch release switches verification subprocesses from an environment denylist to a strict cross-platform allowlist with explicit opt-in passthrough.
 
 ## What changed
 
-- **Single source of truth for bundled assets:** Removed the duplicate root `plugins/` and `skills/` directories so `src/agy_opencode_mcp/assets/` is the sole canonical asset tree. Updated `scripts/setup.py`, `src/agy_opencode_mcp/installer.py`, `src/agy_opencode_mcp/delegation_rules.py`, `.github/workflows/release.yml`, `README.md`, and packaging/installer tests accordingly.
-- **Stricter packaging & hygiene:** Added `MANIFEST.in` and explicit `[tool.setuptools.packages.find]` / `[tool.setuptools.exclude-package-data]` rules in `pyproject.toml` so wheels and sdists exclude dev/cache artifacts, non-package trees, and OS/IDE files; enabled `.idea/`, `.vscode/`, `.DS_Store`, `Thumbs.db`, and `Desktop.ini` in `.gitignore`.
-- **Faster macOS CI matrix:** Limited `macos-latest` test jobs in `.github/workflows/ci.yml` and `.github/workflows/release.yml` to Python 3.12 to reduce hosted arm64 queue timeouts while keeping Python 3.11–3.13 on Linux and Windows.
-- **PyPI publishing planned:** Temporarily removed the `publish-pypi` job from `.github/workflows/release.yml`; publishing to PyPI is planned for a future release.
+- **Strict verification environment allowlist:** `_build_verification_env()` in `src/agy_opencode_mcp/verify/runner.py` now copies only a minimal cross-platform baseline allowlist (common locale/runtime variables including `LC_*`, non-secret toolchain/cache paths, and Windows essentials including `USERNAME` so `getpass.getuser()` keeps working) instead of inheriting all host environment variables such as cloud tokens, API keys, and `SSH_AUTH_SOCK`.
+- **Explicit opt-in passthrough (`DELEGATION_VERIFY_ENV_PASSTHROUGH`):** Added `verify_env_passthrough` to `ServerConfig` (parsed as a comma-separated list from `DELEGATION_VERIFY_ENV_PASSTHROUGH`) and threaded it through `service.py`, `results.py`, and `runner.py`. Matching is case-insensitive on Windows and case-sensitive on POSIX while preserving original key casing.
+- **Defense-in-depth scrubbing:** Even when named in `DELEGATION_VERIFY_ENV_PASSTHROUGH`, `OPENCODE_*` and `DELEGATION_*` variables (case-insensitive) and any variable whose value contains a secret from `extra_secrets` (substring match for secrets of length ≥ 4) are always stripped.
+- **Tests and documentation:** Added unit/subprocess coverage for secret exclusion, `PATH`/`USERNAME`/`getpass.getuser()` preservation, passthrough, defense-in-depth scrubbing, config parsing, and case sensitivity in `tests/test_layer3.py`; added `DELEGATION_VERIFY_ENV_PASSTHROUGH` to `_ENV_KEYS` in `tests/test_diagnostics.py`; documented the variable in `README.md`.
 
 ## Upgrade or install
 

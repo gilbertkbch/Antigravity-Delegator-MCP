@@ -16,15 +16,89 @@ from ..util.locks import CrossProcessFileLock, FileLockTimeoutError
 from .command import VerificationCommandError, parse_verification_command, validate_windows_batch_args
 
 _STRIPPED_ENV_PREFIXES = ("OPENCODE_", "DELEGATION_")
+_ALLOWED_ENV_PREFIXES = ("LC_",)
+_BASE_ENV_ALLOWLIST = frozenset(
+    {
+        # Common
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "TERM",
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "CI",
+        # Toolchain/runtime paths
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "PYTHONPATH",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "UV_CACHE_DIR",
+        "PIP_CACHE_DIR",
+        "NODE_ENV",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "GOPATH",
+        "GOMODCACHE",
+        "GOCACHE",
+        # Windows essentials
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "SYSTEMDRIVE",
+        "USERPROFILE",
+        "USERNAME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "COMMONPROGRAMFILES",
+        "OS",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+    }
+)
 
 
-def _build_verification_env(extra_secrets: Iterable[str] = ()) -> dict[str, str]:
+def _build_verification_env(
+    extra_secrets: Iterable[str] = (),
+    *,
+    env_passthrough: Sequence[str] = (),
+) -> dict[str, str]:
+    """Build a minimal, allowlisted environment for verification commands."""
+    case_insensitive = os.name == "nt"
+
+    def normalize(key: str) -> str:
+        return key.upper() if case_insensitive else key
+
+    allowed_keys = {normalize(key) for key in _BASE_ENV_ALLOWLIST}
+    for entry in env_passthrough:
+        stripped = entry.strip() if isinstance(entry, str) else ""
+        if stripped:
+            allowed_keys.add(normalize(stripped))
+    allowed_prefixes = tuple(normalize(prefix) for prefix in _ALLOWED_ENV_PREFIXES)
     secret_values = {s for s in extra_secrets if s and len(s) >= 4}
     sanitized: dict[str, str] = {}
     for key, value in os.environ.items():
+        normalized_key = normalize(key)
+        if normalized_key not in allowed_keys and not normalized_key.startswith(allowed_prefixes):
+            continue
+        # Defense-in-depth: private prefixes are never forwarded, even via passthrough.
         if key.upper().startswith(_STRIPPED_ENV_PREFIXES):
             continue
-        if secret_values and value in secret_values:
+        if secret_values and any(secret in value for secret in secret_values):
             continue
         sanitized[key] = value
     return sanitized
@@ -90,6 +164,7 @@ def _run_verification_sync(
     allow_shell: bool = False,
     allowed_commands: Sequence[str] = (),
     extra_secrets: Iterable[str] = (),
+    env_passthrough: Sequence[str] = (),
 ) -> VerificationResult:
     try:
         parsed = parse_verification_command(
@@ -105,7 +180,7 @@ def _run_verification_sync(
             skipped=False,
         )
 
-    env = _build_verification_env(extra_secrets)
+    env = _build_verification_env(extra_secrets, env_passthrough=env_passthrough)
     if allow_shell:
         popen_args: str | list[str] = parsed[0]
     else:
@@ -194,6 +269,7 @@ async def run_verification(
     allow_shell: bool = False,
     allowed_commands: Sequence[str] = (),
     extra_secrets: Iterable[str] = (),
+    env_passthrough: Sequence[str] = (),
 ) -> VerificationResult:
     """Execute `command` non-interactively in `repo_root` and tail-truncate output."""
     if lock_path is None:
@@ -206,6 +282,7 @@ async def run_verification(
             allow_shell=allow_shell,
             allowed_commands=allowed_commands,
             extra_secrets=extra_secrets,
+            env_passthrough=env_passthrough,
         )
     lock = CrossProcessFileLock(lock_path)
     try:
@@ -227,6 +304,7 @@ async def run_verification(
             allow_shell=allow_shell,
             allowed_commands=allowed_commands,
             extra_secrets=extra_secrets,
+            env_passthrough=env_passthrough,
         )
     finally:
         await lock.release()

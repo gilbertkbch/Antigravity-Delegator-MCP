@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from agy_opencode_mcp.config import ServerConfig
 from agy_opencode_mcp.contract.models import TokenUsage, VerificationResult
 from agy_opencode_mcp.session.archiver import (
     _render_messages_markdown,
@@ -14,7 +16,8 @@ from agy_opencode_mcp.session.archiver import (
 )
 from agy_opencode_mcp.stream.sanitize import sanitize_text
 from agy_opencode_mcp.stream.token_guard import TokenGuard
-from agy_opencode_mcp.verify.runner import run_verification
+from agy_opencode_mcp.verify import runner
+from agy_opencode_mcp.verify.runner import _build_verification_env, run_verification
 from agy_opencode_mcp.verify.command import (
     VerificationCommandError,
     parse_verification_command,
@@ -227,6 +230,113 @@ async def test_verification_runner_blocks_shell_injection_sanitizes_env_and_kill
     assert allowed.exit_code == 0
     with pytest.raises(VerificationCommandError, match="cannot be enabled together"):
         parse_verification_command("pytest", allow_shell=True, allowed_commands=("pytest",))
+
+
+@pytest.mark.asyncio
+async def test_verification_env_strict_allowlist_blocks_host_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets = {
+        "AWS_SECRET_ACCESS_KEY": "aws_secret_value_123",
+        "GITHUB_TOKEN": "ghp_token_value_123",
+        "OPENAI_API_KEY": "sk-openai-value-123",
+        "SSH_AUTH_SOCK": "/tmp/ssh-agent.sock",
+        "ARBITRARY_NON_ALLOWLISTED_VAR": "should_not_leak",
+        "MY_TEST_FLAG": "flag_value",
+    }
+    for key, value in secrets.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("USERNAME", "verify_user")
+    monkeypatch.delenv("USER", raising=False)
+    monkeypatch.delenv("LOGNAME", raising=False)
+    monkeypatch.delenv("LNAME", raising=False)
+    script = (
+        "import getpass, json, os; "
+        f"keys = {list(secrets)!r}; "
+        "data = {k: os.environ.get(k) for k in keys}; "
+        "data['_PATH'] = bool(os.environ.get('PATH')); "
+        "data['_USERNAME'] = os.environ.get('USERNAME'); "
+        "data['_GETUSER'] = getpass.getuser(); "
+        "print(json.dumps(data))"
+    )
+    res = await run_verification(tmp_path, f"python -c \"{script}\"", timeout_s=10)
+    assert res.exit_code == 0, res.output_tail
+    observed = json.loads(res.output_tail)
+    assert all(observed[key] is None for key in secrets)
+    assert observed["_PATH"] is True
+    assert observed["_USERNAME"] == "verify_user"
+    assert observed["_GETUSER"] == "verify_user"
+
+
+@pytest.mark.asyncio
+async def test_verification_env_passthrough_and_defense_in_depth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MY_TEST_FLAG", "forwarded")
+    monkeypatch.setenv("OPENCODE_PASSTHROUGH_TEST", "leaked_opencode")
+    monkeypatch.setenv("DELEGATION_PASSTHROUGH_TEST", "leaked_delegation")
+    monkeypatch.setenv("EXACT_SECRET_VAR", "exact_secret_value")
+    monkeypatch.setenv("SUBSTRING_SECRET_VAR", "prefix_exact_secret_value_suffix")
+    monkeypatch.setenv("NON_PASSTHROUGH_VAR", "not_forwarded")
+    passthrough = (
+        "MY_TEST_FLAG",
+        " OPENCODE_PASSTHROUGH_TEST ",
+        "DELEGATION_PASSTHROUGH_TEST",
+        "EXACT_SECRET_VAR",
+        "SUBSTRING_SECRET_VAR",
+        "",
+        "   ",
+    )
+    script = (
+        "import os, json; "
+        "keys = ['MY_TEST_FLAG', 'OPENCODE_PASSTHROUGH_TEST', "
+        "'DELEGATION_PASSTHROUGH_TEST', 'EXACT_SECRET_VAR', "
+        "'SUBSTRING_SECRET_VAR', 'NON_PASSTHROUGH_VAR']; "
+        "print(json.dumps({k: os.environ.get(k) for k in keys}))"
+    )
+    res = await run_verification(
+        tmp_path,
+        f"python -c \"{script}\"",
+        timeout_s=10,
+        extra_secrets=["exact_secret_value"],
+        env_passthrough=passthrough,
+    )
+    assert res.exit_code == 0, res.output_tail
+    observed = json.loads(res.output_tail)
+    assert observed["MY_TEST_FLAG"] == "forwarded"
+    assert observed["NON_PASSTHROUGH_VAR"] is None
+    assert observed["OPENCODE_PASSTHROUGH_TEST"] is None
+    assert observed["DELEGATION_PASSTHROUGH_TEST"] is None
+    assert observed["EXACT_SECRET_VAR"] is None
+    assert observed["SUBSTRING_SECRET_VAR"] is None
+
+
+def test_verification_env_case_sensitivity_and_config_parsing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DELEGATION_VERIFY_ENV_PASSTHROUGH", " MY_FLAG , , OTHER_FLAG ,")
+    config = ServerConfig.from_env(default_directory=tmp_path)
+    assert config.verify_env_passthrough == ("MY_FLAG", "OTHER_FLAG")
+    monkeypatch.delenv("DELEGATION_VERIFY_ENV_PASSTHROUGH", raising=False)
+    assert ServerConfig.from_env(default_directory=tmp_path).verify_env_passthrough == ()
+
+    fake_env = {
+        "My_Custom_Var": "custom_value",
+        "lc_test_locale": "en_US.UTF-8",
+        "PATH": "/usr/bin",
+    }
+    monkeypatch.setattr(runner.os, "environ", fake_env)
+    monkeypatch.setattr(runner.os, "name", "nt")
+    windows_env = _build_verification_env(env_passthrough=("my_custom_var", "  "))
+    assert windows_env.get("My_Custom_Var") == "custom_value"
+    assert windows_env.get("lc_test_locale") == "en_US.UTF-8"
+    assert windows_env.get("PATH") == "/usr/bin"
+
+    monkeypatch.setattr(runner.os, "name", "posix")
+    posix_env = _build_verification_env(env_passthrough=("my_custom_var", "  "))
+    assert "My_Custom_Var" not in posix_env
+    assert "lc_test_locale" not in posix_env
+    assert posix_env.get("PATH") == "/usr/bin"
 
 
 @pytest.mark.asyncio

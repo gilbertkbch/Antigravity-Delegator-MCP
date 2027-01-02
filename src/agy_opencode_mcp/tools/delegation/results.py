@@ -726,6 +726,7 @@ async def finalize_build_turn(
     archive_dir: str,
     verify_allow_shell: bool = False,
     verify_allowed_commands: Sequence[str] = (),
+    verify_env_passthrough: Sequence[str] = (),
     settings_file: Path | None = None,
     fallback_note: str = "",
     attempted_models: Sequence[str] | None = None,
@@ -753,6 +754,7 @@ async def finalize_build_turn(
             allow_shell=verify_allow_shell,
             allowed_commands=verify_allowed_commands,
             extra_secrets=turn.secrets,
+            env_passthrough=verify_env_passthrough,
         )
         verification_elapsed_s = time.monotonic() - verify_started_at
         status = _resolve_verification_status(ver_result, wrapped_up=turn.wrapped_up)

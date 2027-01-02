@@ -211,7 +211,7 @@ def test_pyproject_packaging_metadata_and_version_invariants() -> None:
     pyproject = _load_pyproject()
     project = pyproject["project"]
 
-    assert project["version"] == "0.5.3"
+    assert project["version"] == "0.5.4"
     assert pyproject["tool"]["agy_opencode_mcp"]["supported_opencode_version"] == "2.7.0"
     assert project["requires-python"] == ">=3.11"
     assert project["readme"] == "README.md"
@@ -228,7 +228,7 @@ def test_pyproject_packaging_metadata_and_version_invariants() -> None:
     assert any("assets/plugins/antigravity-delegation-mcp" in item for item in patterns)
     assert any("assets/skills/antigravity-delegation-mcp" in item for item in patterns)
 
-    assert _read_init_version() == "0.5.3"
+    assert _read_init_version() == "0.5.4"
 
     plugin = json.loads(BUNDLED_PLUGIN.read_text(encoding="utf-8"))
     assert plugin["name"] == "antigravity-delegation-mcp"
@@ -237,7 +237,7 @@ def test_pyproject_packaging_metadata_and_version_invariants() -> None:
 
 def test_version_parity_across_pyproject_init_and_bundled_plugin_manifest() -> None:
     version = _load_pyproject()["project"]["version"]
-    assert version == "0.5.3"
+    assert version == "0.5.4"
     assert _read_init_version() == version
     plugin = json.loads(BUNDLED_PLUGIN.read_text(encoding="utf-8"))
     assert plugin["name"] == "antigravity-delegation-mcp"
