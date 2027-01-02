@@ -430,9 +430,6 @@ def test_readme_documents_final_ci_and_release_workflow_features() -> None:
         "wheel-smoke",
         "verify-version",
         "SHA256SUMS.txt",
-        "publish-pypi",
-        "id-token: write",
-        "pypa/gh-action-pypi-publish@release/v1",
     ):
         assert token in readme, f"README.md missing workflow documentation: {token}"
 
@@ -644,17 +641,8 @@ def test_release_workflow_builds_checksums_and_publishes_github_release() -> Non
         assert token in release_block, f"release job missing token: {token}"
 
 
-def test_release_workflow_publishes_to_pypi_with_trusted_publishing() -> None:
+def test_release_workflow_does_not_publish_to_pypi() -> None:
     text = _workflow_text(RELEASE_WORKFLOW)
-    pypi_block = _job_block(text, "publish-pypi")
-    assert _job_needs(pypi_block) == {"release"}
-    assert "if: startsWith(github.ref, 'refs/tags/v')" in pypi_block
-    assert "environment: pypi" in pypi_block
-    assert re.search(r"(?m)^    permissions:\n      id-token: write\n", pypi_block)
-    for token in (
-        "actions/download-artifact@v8",
-        "pypa/gh-action-pypi-publish@release/v1",
-        "packages-dir: dist",
-        "name: dist",
-    ):
-        assert token in pypi_block, f"publish-pypi job missing token: {token}"
+    assert "publish-pypi" not in text
+    assert "pypa/gh-action-pypi-publish" not in text
+    assert "id-token: write" not in text
